@@ -1,0 +1,2843 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZecRecord — частная нотаризация записей на Zcash</title>
+<meta name="claude:search" content="ZecRecord is a web tool that notarizes records such as attendance sheets and certificates on the Zcash testnet. You build a batch of salted record fingerprints, get a ZIP-321 payment request with the Merkle root in an encrypted memo, issue per-record receipts with QR codes, and verify a file against its receipt. Dark interface with yellow accents; similar to a timestamping or proof-of-existence service.">
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#2a2f3a;--tx:#e9ecf1;--mut:#9aa3b2;--y:#f4b728;--ok:#3ecf8e;--bad:#ff5d5d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:20px 24px 0;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#1b1606,var(--bg))}
+.logo{font-size:26px;color:var(--y)}.logo b{color:var(--tx)}
+.tag{color:var(--mut);margin:6px 0 14px;max-width:760px}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+nav button{background:none;border:0;border-bottom:3px solid transparent;color:var(--mut);padding:10px 12px;font-size:15px;cursor:pointer}
+nav button.on{color:var(--tx);border-color:var(--y)}
+main{max-width:1000px;margin:0 auto;padding:20px 24px}
+.tab{display:none}.tab.on{display:block}
+h2{margin:6px 0 14px}h3{margin-top:22px}h4{margin:8px 0}
+input,textarea{width:100%;background:#0c0e12;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:13px/1.4 ui-monospace,Consolas,monospace}
+label{display:block;color:var(--mut);font-size:13px;margin:10px 0 4px}
+.mode label{display:inline-block;margin-right:16px;color:var(--tx);font-size:15px}.mode input{width:auto}
+button{background:#232835;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer;margin:6px 6px 0 0}
+button.primary{background:var(--y);color:#141414;border-color:var(--y);font-weight:600}
+.drop{border:1px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--tx);cursor:pointer;background:var(--card)}
+.drop input{display:none}
+.small{font-size:12.5px;color:var(--mut)}
+.hint{color:var(--mut)}
+code{font:12.5px ui-monospace,Consolas,monospace;color:#ffd977;word-break:break-all}
+.kv{display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--line)}.kv span{min-width:120px;color:var(--mut)}
+.anchor{display:flex;gap:18px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.anchor>div:last-child{flex:1}
+.qr{background:#fff;padding:10px;border-radius:8px;line-height:0}.qr svg{width:220px;height:220px}
+table{width:100%;border-collapse:collapse;margin-top:12px}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.anchor{flex-direction:column}}
+#vres{margin-top:16px}
+.res{border-radius:12px;padding:16px;border:1px solid}.res.ok{border-color:var(--ok);background:#0f2a1f}.res.bad{border-color:var(--bad);background:#2a1212}
+.res h3{margin:0 0 8px}.check{padding:4px 0}.check b{display:inline-block;width:22px}
+.ok b.i{color:var(--ok)}.bad b.i{color:var(--bad)}
+footer{text-align:center;padding:30px}
+ol li{margin-bottom:10px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">ⓩ <b>ZecRecord</b></div>
+  <p class="tag">Докажите, что запись существовала и не менялась, не раскрывая её. Отпечаток пакета хранится в зашифрованном memo Zcash.</p>
+  <nav>
+    <button data-tab="register" class="on">1. Зарегистрировать</button>
+    <button data-tab="receipts">2. Квитанции</button>
+    <button data-tab="verify">3. Проверить</button>
+    <button data-tab="how">Как это работает</button>
+  </nav>
+</header>
+
+<main>
+<section id="register" class="tab on">
+  <h2>Зарегистрировать пакет записей</h2>
+  <div class="mode">
+    <label><input type="radio" name="mode" value="attendance" checked> Журнал посещаемости (CSV)</label>
+    <label><input type="radio" name="mode" value="files"> Файлы (сертификаты, работы, заявки)</label>
+  </div>
+  <div id="m-attendance">
+    <p class="hint">Колонки: <code>group;date;student;status</code>. Каждая строка станет отдельной записью со своей квитанцией.</p>
+    <textarea id="csv" rows="8"></textarea>
+  </div>
+  <div id="m-files" hidden>
+    <label class="drop">Выберите файлы<input type="file" id="files" multiple></label>
+    <ul id="filelist" class="small"></ul>
+  </div>
+  <div class="row">
+    <label>Метка пакета (видна только владельцу ключа просмотра)<input id="label" value=""></label>
+  </div>
+  <div class="row">
+    <label>Ваш экранированный testnet-адрес (Unified <code>utest1…</code> или Sapling <code>ztestsapling…</code>)
+      <input id="addr" value="ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez"></label>
+    <span id="addrinfo" class="small"></span>
+  </div>
+  <button id="go" class="primary">Создать пакет и запрос Zcash</button> <span id="err" style="color:var(--bad)"></span>
+  <div id="batch" hidden>
+    <h3>Пакет готов</h3>
+    <div class="kv"><span>Записей</span><b id="b-count"></b></div>
+    <div class="kv"><span>Merkle root</span><code id="b-root"></code></div>
+    <div class="kv"><span>Memo</span><code id="b-memo"></code></div>
+    <div class="anchor">
+      <div id="qr" class="qr"></div>
+      <div>
+        <p><b>Шаг Zcash:</b> отсканируйте QR testnet-кошельком (Zashi, Zingo, YWallet) и отправьте 0.0001 TAZ <b>на свой же адрес</b>. Корень окажется в зашифрованном memo вашей транзакции, а время блока станет меткой времени.</p>
+        <textarea id="uri" rows="4" readonly></textarea>
+        <button id="copyuri">Скопировать ссылку zcash:</button>
+        <button id="savebatch">Сохранить пакет (с солями, держите в секрете)</button>
+      </div>
+    </div>
+    <p><button class="primary" data-goto="receipts">Дальше: выдать квитанции →</button></p>
+  </div>
+</section>
+
+<section id="receipts" class="tab">
+  <h2>Выдать квитанции</h2>
+  <p class="hint">Когда транзакция ушла, вставьте её txid. Каждая квитанция содержит только свою запись и короткий путь Merkle: соседние записи по ней узнать нельзя.</p>
+  <div class="row"><label>txid транзакции-якоря (testnet)<input id="txid" placeholder="64 hex-символа из кошелька"></label></div>
+  <div class="row"><label class="drop small">…или загрузить сохранённый пакет<input type="file" id="loadbatch" accept=".json"></label></div>
+  <table id="rtable"><thead><tr><th>#</th><th>Запись</th><th>Квитанция</th></tr></thead><tbody></tbody></table>
+  <div id="rq" class="anchor" hidden>
+    <div id="rqr" class="qr"></div>
+    <div><p><b id="rq-name"></b></p><p class="small">QR-квитанцию можно напечатать на сертификате. Проверяющий вставляет её строку на вкладке «Проверить».</p><textarea id="rline" rows="6" readonly></textarea><button id="copyline">Скопировать</button></div>
+  </div>
+</section>
+
+<section id="verify" class="tab">
+  <h2>Проверить запись</h2>
+  <div class="grid">
+    <div>
+      <h4>1. Файл или текст записи</h4>
+      <label class="drop">Выбрать файл<input type="file" id="vfile"></label>
+      <p class="small">или вставьте текст записи:</p>
+      <textarea id="vtext" rows="3" placeholder="ZRV-ATT|group=…"></textarea>
+    </div>
+    <div>
+      <h4>2. Квитанция</h4>
+      <label class="drop">Файл .receipt.json<input type="file" id="vrec" accept=".json"></label>
+      <p class="small">или строка QR-квитанции:</p>
+      <textarea id="vline" rows="3" placeholder="ZRV1~…"></textarea>
+    </div>
+    <div>
+      <h4>3. Memo из Zcash (для аудитора)</h4>
+      <p class="small">Откройте транзакцию в кошельке с ключом просмотра (viewing key) учреждения и вставьте memo. Можно и ссылку zcash:.</p>
+      <textarea id="vmemo" rows="3" placeholder="ZRV1|root=…"></textarea>
+    </div>
+  </div>
+  <button id="vgo" class="primary">Проверить</button>
+  <div id="vres"></div>
+</section>
+
+<section id="how" class="tab">
+  <h2>Как это работает</h2>
+  <ol>
+    <li><b>Отпечаток.</b> Для каждой записи считается SHA-256, к нему добавляется случайная соль (16 байт), и получается лист: <code>SHA256("ZRV1/leaf" ‖ соль ‖ SHA256(файл))</code>. Соль не даёт угадать короткие записи вроде «присутствовал».</li>
+    <li><b>Пакет.</b> Листья собираются в дерево Merkle. Один корень (32 байта) представляет весь журнал за день или все сертификаты выпуска.</li>
+    <li><b>Zcash.</b> Корень кладётся в memo экранированной транзакции testnet по стандарту ZIP-321. Memo зашифровано: посторонние видят только, что транзакция была. Время блока доказывает, что пакет существовал к этому моменту.</li>
+    <li><b>Квитанция.</b> Студент получает файл записи, соль и путь Merkle (≈ log₂ n хэшей). Это и есть доказательство.</li>
+    <li><b>Проверка.</b> Любой пересчитывает хэш файла и путь до корня. Аудитор (министерство, работодатель) с ключом просмотра учреждения видит memo и сверяет корень. Ключ просмотра не даёт права тратить средства.</li>
+  </ol>
+  <p><b>Что не доказывается:</b> метка времени доказывает существование и неизменность записи к моменту блока, но не её правдивость, авторство или право собственности.</p>
+  <p class="small">Приложение работает целиком в браузере: файлы, соли и ключи никуда не отправляются. Сеть: только testnet.</p>
+</section>
+</main>
+<footer class="small">ZecRecord · MIT · Zcash Build Weekend Kazakhstan 2026 · testnet only</footer>
+<script>
+(() => {
+//---------------------------------------------------------------------
+//
+// QR Code Generator for JavaScript
+//
+// Copyright (c) 2009 Kazuhiko Arase
+//
+// URL: http://www.d-project.com/
+//
+// Licensed under the MIT license:
+//  http://www.opensource.org/licenses/mit-license.php
+//
+// The word 'QR Code' is registered trademark of
+// DENSO WAVE INCORPORATED
+//  http://www.denso-wave.com/qrcode/faqpatent-e.html
+//
+//---------------------------------------------------------------------
+
+//---------------------------------------------------------------------
+// qrcode
+//---------------------------------------------------------------------
+
+/**
+ * qrcode
+ * @param typeNumber 1 to 40
+ * @param errorCorrectionLevel 'L','M','Q','H'
+ */
+const qrcode = function(typeNumber, errorCorrectionLevel) {
+
+  const PAD0 = 0xEC;
+  const PAD1 = 0x11;
+
+  let _typeNumber = typeNumber;
+  const _errorCorrectionLevel = QRErrorCorrectionLevel[errorCorrectionLevel];
+  let _modules = null;
+  let _moduleCount = 0;
+  let _dataCache = null;
+  const _dataList = [];
+
+  const _this = {};
+
+  const makeImpl = function(test, maskPattern) {
+
+    _moduleCount = _typeNumber * 4 + 17;
+    _modules = function(moduleCount) {
+      const modules = new Array(moduleCount);
+      for (let row = 0; row < moduleCount; row += 1) {
+        modules[row] = new Array(moduleCount);
+        for (let col = 0; col < moduleCount; col += 1) {
+          modules[row][col] = null;
+        }
+      }
+      return modules;
+    }(_moduleCount);
+
+    setupPositionProbePattern(0, 0);
+    setupPositionProbePattern(_moduleCount - 7, 0);
+    setupPositionProbePattern(0, _moduleCount - 7);
+    setupPositionAdjustPattern();
+    setupTimingPattern();
+    setupTypeInfo(test, maskPattern);
+
+    if (_typeNumber >= 7) {
+      setupTypeNumber(test);
+    }
+
+    if (_dataCache == null) {
+      _dataCache = createData(_typeNumber, _errorCorrectionLevel, _dataList);
+    }
+
+    mapData(_dataCache, maskPattern);
+  };
+
+  const setupPositionProbePattern = function(row, col) {
+
+    for (let r = -1; r <= 7; r += 1) {
+
+      if (row + r <= -1 || _moduleCount <= row + r) continue;
+
+      for (let c = -1; c <= 7; c += 1) {
+
+        if (col + c <= -1 || _moduleCount <= col + c) continue;
+
+        if ( (0 <= r && r <= 6 && (c == 0 || c == 6) )
+            || (0 <= c && c <= 6 && (r == 0 || r == 6) )
+            || (2 <= r && r <= 4 && 2 <= c && c <= 4) ) {
+          _modules[row + r][col + c] = true;
+        } else {
+          _modules[row + r][col + c] = false;
+        }
+      }
+    }
+  };
+
+  const getBestMaskPattern = function() {
+
+    let minLostPoint = 0;
+    let pattern = 0;
+
+    for (let i = 0; i < 8; i += 1) {
+
+      makeImpl(true, i);
+
+      const lostPoint = QRUtil.getLostPoint(_this);
+
+      if (i == 0 || minLostPoint > lostPoint) {
+        minLostPoint = lostPoint;
+        pattern = i;
+      }
+    }
+
+    return pattern;
+  };
+
+  const setupTimingPattern = function() {
+
+    for (let r = 8; r < _moduleCount - 8; r += 1) {
+      if (_modules[r][6] != null) {
+        continue;
+      }
+      _modules[r][6] = (r % 2 == 0);
+    }
+
+    for (let c = 8; c < _moduleCount - 8; c += 1) {
+      if (_modules[6][c] != null) {
+        continue;
+      }
+      _modules[6][c] = (c % 2 == 0);
+    }
+  };
+
+  const setupPositionAdjustPattern = function() {
+
+    const pos = QRUtil.getPatternPosition(_typeNumber);
+
+    for (let i = 0; i < pos.length; i += 1) {
+
+      for (let j = 0; j < pos.length; j += 1) {
+
+        const row = pos[i];
+        const col = pos[j];
+
+        if (_modules[row][col] != null) {
+          continue;
+        }
+
+        for (let r = -2; r <= 2; r += 1) {
+
+          for (let c = -2; c <= 2; c += 1) {
+
+            if (r == -2 || r == 2 || c == -2 || c == 2
+                || (r == 0 && c == 0) ) {
+              _modules[row + r][col + c] = true;
+            } else {
+              _modules[row + r][col + c] = false;
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const setupTypeNumber = function(test) {
+
+    const bits = QRUtil.getBCHTypeNumber(_typeNumber);
+
+    for (let i = 0; i < 18; i += 1) {
+      const mod = (!test && ( (bits >> i) & 1) == 1);
+      _modules[Math.floor(i / 3)][i % 3 + _moduleCount - 8 - 3] = mod;
+    }
+
+    for (let i = 0; i < 18; i += 1) {
+      const mod = (!test && ( (bits >> i) & 1) == 1);
+      _modules[i % 3 + _moduleCount - 8 - 3][Math.floor(i / 3)] = mod;
+    }
+  };
+
+  const setupTypeInfo = function(test, maskPattern) {
+
+    const data = (_errorCorrectionLevel << 3) | maskPattern;
+    const bits = QRUtil.getBCHTypeInfo(data);
+
+    // vertical
+    for (let i = 0; i < 15; i += 1) {
+
+      const mod = (!test && ( (bits >> i) & 1) == 1);
+
+      if (i < 6) {
+        _modules[i][8] = mod;
+      } else if (i < 8) {
+        _modules[i + 1][8] = mod;
+      } else {
+        _modules[_moduleCount - 15 + i][8] = mod;
+      }
+    }
+
+    // horizontal
+    for (let i = 0; i < 15; i += 1) {
+
+      const mod = (!test && ( (bits >> i) & 1) == 1);
+
+      if (i < 8) {
+        _modules[8][_moduleCount - i - 1] = mod;
+      } else if (i < 9) {
+        _modules[8][15 - i - 1 + 1] = mod;
+      } else {
+        _modules[8][15 - i - 1] = mod;
+      }
+    }
+
+    // fixed module
+    _modules[_moduleCount - 8][8] = (!test);
+  };
+
+  const mapData = function(data, maskPattern) {
+
+    let inc = -1;
+    let row = _moduleCount - 1;
+    let bitIndex = 7;
+    let byteIndex = 0;
+    const maskFunc = QRUtil.getMaskFunction(maskPattern);
+
+    for (let col = _moduleCount - 1; col > 0; col -= 2) {
+
+      if (col == 6) col -= 1;
+
+      while (true) {
+
+        for (let c = 0; c < 2; c += 1) {
+
+          if (_modules[row][col - c] == null) {
+
+            let dark = false;
+
+            if (byteIndex < data.length) {
+              dark = ( ( (data[byteIndex] >>> bitIndex) & 1) == 1);
+            }
+
+            const mask = maskFunc(row, col - c);
+
+            if (mask) {
+              dark = !dark;
+            }
+
+            _modules[row][col - c] = dark;
+            bitIndex -= 1;
+
+            if (bitIndex == -1) {
+              byteIndex += 1;
+              bitIndex = 7;
+            }
+          }
+        }
+
+        row += inc;
+
+        if (row < 0 || _moduleCount <= row) {
+          row -= inc;
+          inc = -inc;
+          break;
+        }
+      }
+    }
+  };
+
+  const createBytes = function(buffer, rsBlocks) {
+
+    let offset = 0;
+
+    let maxDcCount = 0;
+    let maxEcCount = 0;
+
+    const dcdata = new Array(rsBlocks.length);
+    const ecdata = new Array(rsBlocks.length);
+
+    for (let r = 0; r < rsBlocks.length; r += 1) {
+
+      const dcCount = rsBlocks[r].dataCount;
+      const ecCount = rsBlocks[r].totalCount - dcCount;
+
+      maxDcCount = Math.max(maxDcCount, dcCount);
+      maxEcCount = Math.max(maxEcCount, ecCount);
+
+      dcdata[r] = new Array(dcCount);
+
+      for (let i = 0; i < dcdata[r].length; i += 1) {
+        dcdata[r][i] = 0xff & buffer.getBuffer()[i + offset];
+      }
+      offset += dcCount;
+
+      const rsPoly = QRUtil.getErrorCorrectPolynomial(ecCount);
+      const rawPoly = qrPolynomial(dcdata[r], rsPoly.getLength() - 1);
+
+      const modPoly = rawPoly.mod(rsPoly);
+      ecdata[r] = new Array(rsPoly.getLength() - 1);
+      for (let i = 0; i < ecdata[r].length; i += 1) {
+        const modIndex = i + modPoly.getLength() - ecdata[r].length;
+        ecdata[r][i] = (modIndex >= 0)? modPoly.getAt(modIndex) : 0;
+      }
+    }
+
+    let totalCodeCount = 0;
+    for (let i = 0; i < rsBlocks.length; i += 1) {
+      totalCodeCount += rsBlocks[i].totalCount;
+    }
+
+    const data = new Array(totalCodeCount);
+    let index = 0;
+
+    for (let i = 0; i < maxDcCount; i += 1) {
+      for (let r = 0; r < rsBlocks.length; r += 1) {
+        if (i < dcdata[r].length) {
+          data[index] = dcdata[r][i];
+          index += 1;
+        }
+      }
+    }
+
+    for (let i = 0; i < maxEcCount; i += 1) {
+      for (let r = 0; r < rsBlocks.length; r += 1) {
+        if (i < ecdata[r].length) {
+          data[index] = ecdata[r][i];
+          index += 1;
+        }
+      }
+    }
+
+    return data;
+  };
+
+  const createData = function(typeNumber, errorCorrectionLevel, dataList) {
+
+    const rsBlocks = QRRSBlock.getRSBlocks(typeNumber, errorCorrectionLevel);
+
+    const buffer = qrBitBuffer();
+
+    for (let i = 0; i < dataList.length; i += 1) {
+      const data = dataList[i];
+      buffer.put(data.getMode(), 4);
+      buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber) );
+      data.write(buffer);
+    }
+
+    // calc num max data.
+    let totalDataCount = 0;
+    for (let i = 0; i < rsBlocks.length; i += 1) {
+      totalDataCount += rsBlocks[i].dataCount;
+    }
+
+    if (buffer.getLengthInBits() > totalDataCount * 8) {
+      throw 'code length overflow. ('
+        + buffer.getLengthInBits()
+        + '>'
+        + totalDataCount * 8
+        + ')';
+    }
+
+    // end code
+    if (buffer.getLengthInBits() + 4 <= totalDataCount * 8) {
+      buffer.put(0, 4);
+    }
+
+    // padding
+    while (buffer.getLengthInBits() % 8 != 0) {
+      buffer.putBit(false);
+    }
+
+    // padding
+    while (true) {
+
+      if (buffer.getLengthInBits() >= totalDataCount * 8) {
+        break;
+      }
+      buffer.put(PAD0, 8);
+
+      if (buffer.getLengthInBits() >= totalDataCount * 8) {
+        break;
+      }
+      buffer.put(PAD1, 8);
+    }
+
+    return createBytes(buffer, rsBlocks);
+  };
+
+  _this.addData = function(data, mode) {
+
+    mode = mode || 'Byte';
+
+    let newData = null;
+
+    switch(mode) {
+    case 'Numeric' :
+      newData = qrNumber(data);
+      break;
+    case 'Alphanumeric' :
+      newData = qrAlphaNum(data);
+      break;
+    case 'Byte' :
+      newData = qr8BitByte(data);
+      break;
+    case 'Kanji' :
+      newData = qrKanji(data);
+      break;
+    default :
+      throw 'mode:' + mode;
+    }
+
+    _dataList.push(newData);
+    _dataCache = null;
+  };
+
+  _this.isDark = function(row, col) {
+    if (row < 0 || _moduleCount <= row || col < 0 || _moduleCount <= col) {
+      throw row + ',' + col;
+    }
+    return _modules[row][col];
+  };
+
+  _this.getModuleCount = function() {
+    return _moduleCount;
+  };
+
+  _this.make = function() {
+    if (_typeNumber < 1) {
+      let typeNumber = 1;
+
+      for (; typeNumber < 40; typeNumber++) {
+        const rsBlocks = QRRSBlock.getRSBlocks(typeNumber, _errorCorrectionLevel);
+        const buffer = qrBitBuffer();
+
+        for (let i = 0; i < _dataList.length; i++) {
+          const data = _dataList[i];
+          buffer.put(data.getMode(), 4);
+          buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber) );
+          data.write(buffer);
+        }
+
+        let totalDataCount = 0;
+        for (let i = 0; i < rsBlocks.length; i++) {
+          totalDataCount += rsBlocks[i].dataCount;
+        }
+
+        if (buffer.getLengthInBits() <= totalDataCount * 8) {
+          break;
+        }
+      }
+
+      _typeNumber = typeNumber;
+    }
+
+    makeImpl(false, getBestMaskPattern() );
+  };
+
+  _this.createTableTag = function(cellSize, margin) {
+
+    cellSize = cellSize || 2;
+    margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
+
+    let qrHtml = '';
+
+    qrHtml += '<table style="';
+    qrHtml += ' border-width: 0px; border-style: none;';
+    qrHtml += ' border-collapse: collapse;';
+    qrHtml += ' padding: 0px; margin: ' + margin + 'px;';
+    qrHtml += '">';
+    qrHtml += '<tbody>';
+
+    for (let r = 0; r < _this.getModuleCount(); r += 1) {
+
+      qrHtml += '<tr>';
+
+      for (let c = 0; c < _this.getModuleCount(); c += 1) {
+        qrHtml += '<td style="';
+        qrHtml += ' border-width: 0px; border-style: none;';
+        qrHtml += ' border-collapse: collapse;';
+        qrHtml += ' padding: 0px; margin: 0px;';
+        qrHtml += ' width: ' + cellSize + 'px;';
+        qrHtml += ' height: ' + cellSize + 'px;';
+        qrHtml += ' background-color: ';
+        qrHtml += _this.isDark(r, c)? '#000000' : '#ffffff';
+        qrHtml += ';';
+        qrHtml += '"/>';
+      }
+
+      qrHtml += '</tr>';
+    }
+
+    qrHtml += '</tbody>';
+    qrHtml += '</table>';
+
+    return qrHtml;
+  };
+
+  _this.createSvgTag = function(cellSize, margin, alt, title) {
+
+    let opts = {};
+    if (typeof arguments[0] == 'object') {
+      // Called by options.
+      opts = arguments[0];
+      // overwrite cellSize and margin.
+      cellSize = opts.cellSize;
+      margin = opts.margin;
+      alt = opts.alt;
+      title = opts.title;
+    }
+
+    cellSize = cellSize || 2;
+    margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
+
+    // Compose alt property surrogate
+    alt = (typeof alt === 'string') ? {text: alt} : alt || {};
+    alt.text = alt.text || null;
+    alt.id = (alt.text) ? alt.id || 'qrcode-description' : null;
+
+    // Compose title property surrogate
+    title = (typeof title === 'string') ? {text: title} : title || {};
+    title.text = title.text || null;
+    title.id = (title.text) ? title.id || 'qrcode-title' : null;
+
+    const size = _this.getModuleCount() * cellSize + margin * 2;
+    let c, mc, r, mr, qrSvg='', rect;
+
+    rect = 'l' + cellSize + ',0 0,' + cellSize +
+      ' -' + cellSize + ',0 0,-' + cellSize + 'z ';
+
+    qrSvg += '<svg version="1.1" xmlns="http://www.w3.org/2000/svg"';
+    qrSvg += !opts.scalable ? ' width="' + size + 'px" height="' + size + 'px"' : '';
+    qrSvg += ' viewBox="0 0 ' + size + ' ' + size + '" ';
+    qrSvg += ' preserveAspectRatio="xMinYMin meet"';
+    qrSvg += (title.text || alt.text) ? ' role="img" aria-labelledby="' +
+        escapeXml([title.id, alt.id].join(' ').trim() ) + '"' : '';
+    qrSvg += '>';
+    qrSvg += (title.text) ? '<title id="' + escapeXml(title.id) + '">' +
+        escapeXml(title.text) + '</title>' : '';
+    qrSvg += (alt.text) ? '<description id="' + escapeXml(alt.id) + '">' +
+        escapeXml(alt.text) + '</description>' : '';
+    qrSvg += '<rect width="100%" height="100%" fill="white" cx="0" cy="0"/>';
+    qrSvg += '<path d="';
+
+    for (r = 0; r < _this.getModuleCount(); r += 1) {
+      mr = r * cellSize + margin;
+      for (c = 0; c < _this.getModuleCount(); c += 1) {
+        if (_this.isDark(r, c) ) {
+          mc = c*cellSize+margin;
+          qrSvg += 'M' + mc + ',' + mr + rect;
+        }
+      }
+    }
+
+    qrSvg += '" stroke="transparent" fill="black"/>';
+    qrSvg += '</svg>';
+
+    return qrSvg;
+  };
+
+  _this.createDataURL = function(cellSize, margin) {
+
+    cellSize = cellSize || 2;
+    margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
+
+    const size = _this.getModuleCount() * cellSize + margin * 2;
+    const min = margin;
+    const max = size - margin;
+
+    return createDataURL(size, size, function(x, y) {
+      if (min <= x && x < max && min <= y && y < max) {
+        const c = Math.floor( (x - min) / cellSize);
+        const r = Math.floor( (y - min) / cellSize);
+        return _this.isDark(r, c)? 0 : 1;
+      } else {
+        return 1;
+      }
+    } );
+  };
+
+  _this.createImgTag = function(cellSize, margin, alt) {
+
+    cellSize = cellSize || 2;
+    margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
+
+    const size = _this.getModuleCount() * cellSize + margin * 2;
+
+    let img = '';
+    img += '<img';
+    img += '\u0020src="';
+    img += _this.createDataURL(cellSize, margin);
+    img += '"';
+    img += '\u0020width="';
+    img += size;
+    img += '"';
+    img += '\u0020height="';
+    img += size;
+    img += '"';
+    if (alt) {
+      img += '\u0020alt="';
+      img += escapeXml(alt);
+      img += '"';
+    }
+    img += '/>';
+
+    return img;
+  };
+
+  const escapeXml = function(s) {
+    let escaped = '';
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charAt(i);
+      switch(c) {
+      case '<': escaped += '&lt;'; break;
+      case '>': escaped += '&gt;'; break;
+      case '&': escaped += '&amp;'; break;
+      case '"': escaped += '&quot;'; break;
+      default : escaped += c; break;
+      }
+    }
+    return escaped;
+  };
+
+  const _createHalfASCII = function(margin) {
+    const cellSize = 1;
+    margin = (typeof margin == 'undefined')? cellSize * 2 : margin;
+
+    const size = _this.getModuleCount() * cellSize + margin * 2;
+    const min = margin;
+    const max = size - margin;
+
+    let y, x, r1, r2, p;
+
+    const blocks = {
+      '██': '█',
+      '█ ': '▀',
+      ' █': '▄',
+      '  ': ' '
+    };
+
+    const blocksLastLineNoMargin = {
+      '██': '▀',
+      '█ ': '▀',
+      ' █': ' ',
+      '  ': ' '
+    };
+
+    let ascii = '';
+    for (y = 0; y < size; y += 2) {
+      r1 = Math.floor((y - min) / cellSize);
+      r2 = Math.floor((y + 1 - min) / cellSize);
+      for (x = 0; x < size; x += 1) {
+        p = '█';
+
+        if (min <= x && x < max && min <= y && y < max && _this.isDark(r1, Math.floor((x - min) / cellSize))) {
+          p = ' ';
+        }
+
+        if (min <= x && x < max && min <= y+1 && y+1 < max && _this.isDark(r2, Math.floor((x - min) / cellSize))) {
+          p += ' ';
+        }
+        else {
+          p += '█';
+        }
+
+        // Output 2 characters per pixel, to create full square. 1 character per pixels gives only half width of square.
+        ascii += (margin < 1 && y+1 >= max) ? blocksLastLineNoMargin[p] : blocks[p];
+      }
+
+      ascii += '\n';
+    }
+
+    if (size % 2 && margin > 0) {
+      return ascii.substring(0, ascii.length - size - 1) + Array(size+1).join('▀');
+    }
+
+    return ascii.substring(0, ascii.length-1);
+  };
+
+  _this.createASCII = function(cellSize, margin) {
+    cellSize = cellSize || 1;
+
+    if (cellSize < 2) {
+      return _createHalfASCII(margin);
+    }
+
+    cellSize -= 1;
+    margin = (typeof margin == 'undefined')? cellSize * 2 : margin;
+
+    const size = _this.getModuleCount() * cellSize + margin * 2;
+    const min = margin;
+    const max = size - margin;
+
+    let y, x, r, p;
+
+    const white = Array(cellSize+1).join('██');
+    const black = Array(cellSize+1).join('  ');
+
+    let ascii = '';
+    let line = '';
+    for (y = 0; y < size; y += 1) {
+      r = Math.floor( (y - min) / cellSize);
+      line = '';
+      for (x = 0; x < size; x += 1) {
+        p = 1;
+
+        if (min <= x && x < max && min <= y && y < max && _this.isDark(r, Math.floor((x - min) / cellSize))) {
+          p = 0;
+        }
+
+        // Output 2 characters per pixel, to create full square. 1 character per pixels gives only half width of square.
+        line += p ? white : black;
+      }
+
+      for (r = 0; r < cellSize; r += 1) {
+        ascii += line + '\n';
+      }
+    }
+
+    return ascii.substring(0, ascii.length-1);
+  };
+
+  _this.renderTo2dContext = function(context, cellSize) {
+    cellSize = cellSize || 2;
+    const length = _this.getModuleCount();
+    for (let row = 0; row < length; row++) {
+      for (let col = 0; col < length; col++) {
+        context.fillStyle = _this.isDark(row, col) ? 'black' : 'white';
+        context.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
+      }
+    }
+  }
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// qrcode.stringToBytes
+//---------------------------------------------------------------------
+
+qrcode.stringToBytes = function(s) {
+  const bytes = [];
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    bytes.push(c & 0xff);
+  }
+  return bytes;
+};
+
+//---------------------------------------------------------------------
+// qrcode.createStringToBytes
+//---------------------------------------------------------------------
+
+/**
+ * @param unicodeData base64 string of byte array.
+ * [16bit Unicode],[16bit Bytes], ...
+ * @param numChars
+ */
+qrcode.createStringToBytes = function(unicodeData, numChars) {
+
+  // create conversion map.
+
+  const unicodeMap = function() {
+
+    const bin = base64DecodeInputStream(unicodeData);
+    const read = function() {
+      const b = bin.read();
+      if (b == -1) throw 'eof';
+      return b;
+    };
+
+    let count = 0;
+    const unicodeMap = {};
+    while (true) {
+      const b0 = bin.read();
+      if (b0 == -1) break;
+      const b1 = read();
+      const b2 = read();
+      const b3 = read();
+      const k = String.fromCharCode( (b0 << 8) | b1);
+      const v = (b2 << 8) | b3;
+      unicodeMap[k] = v;
+      count += 1;
+    }
+    if (count != numChars) {
+      throw count + ' != ' + numChars;
+    }
+
+    return unicodeMap;
+  }();
+
+  const unknownChar = '?'.charCodeAt(0);
+
+  return function(s) {
+    const bytes = [];
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      if (c < 128) {
+        bytes.push(c);
+      } else {
+        const b = unicodeMap[s.charAt(i)];
+        if (typeof b == 'number') {
+          if ( (b & 0xff) == b) {
+            // 1byte
+            bytes.push(b);
+          } else {
+            // 2bytes
+            bytes.push(b >>> 8);
+            bytes.push(b & 0xff);
+          }
+        } else {
+          bytes.push(unknownChar);
+        }
+      }
+    }
+    return bytes;
+  };
+};
+
+//---------------------------------------------------------------------
+// QRMode
+//---------------------------------------------------------------------
+
+const QRMode = {
+  MODE_NUMBER :    1 << 0,
+  MODE_ALPHA_NUM : 1 << 1,
+  MODE_8BIT_BYTE : 1 << 2,
+  MODE_KANJI :     1 << 3
+};
+
+//---------------------------------------------------------------------
+// QRErrorCorrectionLevel
+//---------------------------------------------------------------------
+
+const QRErrorCorrectionLevel = {
+  L : 1,
+  M : 0,
+  Q : 3,
+  H : 2
+};
+
+//---------------------------------------------------------------------
+// QRMaskPattern
+//---------------------------------------------------------------------
+
+const QRMaskPattern = {
+  PATTERN000 : 0,
+  PATTERN001 : 1,
+  PATTERN010 : 2,
+  PATTERN011 : 3,
+  PATTERN100 : 4,
+  PATTERN101 : 5,
+  PATTERN110 : 6,
+  PATTERN111 : 7
+};
+
+//---------------------------------------------------------------------
+// QRUtil
+//---------------------------------------------------------------------
+
+const QRUtil = function() {
+
+  const PATTERN_POSITION_TABLE = [
+    [],
+    [6, 18],
+    [6, 22],
+    [6, 26],
+    [6, 30],
+    [6, 34],
+    [6, 22, 38],
+    [6, 24, 42],
+    [6, 26, 46],
+    [6, 28, 50],
+    [6, 30, 54],
+    [6, 32, 58],
+    [6, 34, 62],
+    [6, 26, 46, 66],
+    [6, 26, 48, 70],
+    [6, 26, 50, 74],
+    [6, 30, 54, 78],
+    [6, 30, 56, 82],
+    [6, 30, 58, 86],
+    [6, 34, 62, 90],
+    [6, 28, 50, 72, 94],
+    [6, 26, 50, 74, 98],
+    [6, 30, 54, 78, 102],
+    [6, 28, 54, 80, 106],
+    [6, 32, 58, 84, 110],
+    [6, 30, 58, 86, 114],
+    [6, 34, 62, 90, 118],
+    [6, 26, 50, 74, 98, 122],
+    [6, 30, 54, 78, 102, 126],
+    [6, 26, 52, 78, 104, 130],
+    [6, 30, 56, 82, 108, 134],
+    [6, 34, 60, 86, 112, 138],
+    [6, 30, 58, 86, 114, 142],
+    [6, 34, 62, 90, 118, 146],
+    [6, 30, 54, 78, 102, 126, 150],
+    [6, 24, 50, 76, 102, 128, 154],
+    [6, 28, 54, 80, 106, 132, 158],
+    [6, 32, 58, 84, 110, 136, 162],
+    [6, 26, 54, 82, 110, 138, 166],
+    [6, 30, 58, 86, 114, 142, 170]
+  ];
+  const G15 = (1 << 10) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | (1 << 0);
+  const G18 = (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 2) | (1 << 0);
+  const G15_MASK = (1 << 14) | (1 << 12) | (1 << 10) | (1 << 4) | (1 << 1);
+
+  const _this = {};
+
+  const getBCHDigit = function(data) {
+    let digit = 0;
+    while (data != 0) {
+      digit += 1;
+      data >>>= 1;
+    }
+    return digit;
+  };
+
+  _this.getBCHTypeInfo = function(data) {
+    let d = data << 10;
+    while (getBCHDigit(d) - getBCHDigit(G15) >= 0) {
+      d ^= (G15 << (getBCHDigit(d) - getBCHDigit(G15) ) );
+    }
+    return ( (data << 10) | d) ^ G15_MASK;
+  };
+
+  _this.getBCHTypeNumber = function(data) {
+    let d = data << 12;
+    while (getBCHDigit(d) - getBCHDigit(G18) >= 0) {
+      d ^= (G18 << (getBCHDigit(d) - getBCHDigit(G18) ) );
+    }
+    return (data << 12) | d;
+  };
+
+  _this.getPatternPosition = function(typeNumber) {
+    return PATTERN_POSITION_TABLE[typeNumber - 1];
+  };
+
+  _this.getMaskFunction = function(maskPattern) {
+
+    switch (maskPattern) {
+
+    case QRMaskPattern.PATTERN000 :
+      return function(i, j) { return (i + j) % 2 == 0; };
+    case QRMaskPattern.PATTERN001 :
+      return function(i, j) { return i % 2 == 0; };
+    case QRMaskPattern.PATTERN010 :
+      return function(i, j) { return j % 3 == 0; };
+    case QRMaskPattern.PATTERN011 :
+      return function(i, j) { return (i + j) % 3 == 0; };
+    case QRMaskPattern.PATTERN100 :
+      return function(i, j) { return (Math.floor(i / 2) + Math.floor(j / 3) ) % 2 == 0; };
+    case QRMaskPattern.PATTERN101 :
+      return function(i, j) { return (i * j) % 2 + (i * j) % 3 == 0; };
+    case QRMaskPattern.PATTERN110 :
+      return function(i, j) { return ( (i * j) % 2 + (i * j) % 3) % 2 == 0; };
+    case QRMaskPattern.PATTERN111 :
+      return function(i, j) { return ( (i * j) % 3 + (i + j) % 2) % 2 == 0; };
+
+    default :
+      throw 'bad maskPattern:' + maskPattern;
+    }
+  };
+
+  _this.getErrorCorrectPolynomial = function(errorCorrectLength) {
+    let a = qrPolynomial([1], 0);
+    for (let i = 0; i < errorCorrectLength; i += 1) {
+      a = a.multiply(qrPolynomial([1, QRMath.gexp(i)], 0) );
+    }
+    return a;
+  };
+
+  _this.getLengthInBits = function(mode, type) {
+
+    if (1 <= type && type < 10) {
+
+      // 1 - 9
+
+      switch(mode) {
+      case QRMode.MODE_NUMBER    : return 10;
+      case QRMode.MODE_ALPHA_NUM : return 9;
+      case QRMode.MODE_8BIT_BYTE : return 8;
+      case QRMode.MODE_KANJI     : return 8;
+      default :
+        throw 'mode:' + mode;
+      }
+
+    } else if (type < 27) {
+
+      // 10 - 26
+
+      switch(mode) {
+      case QRMode.MODE_NUMBER    : return 12;
+      case QRMode.MODE_ALPHA_NUM : return 11;
+      case QRMode.MODE_8BIT_BYTE : return 16;
+      case QRMode.MODE_KANJI     : return 10;
+      default :
+        throw 'mode:' + mode;
+      }
+
+    } else if (type < 41) {
+
+      // 27 - 40
+
+      switch(mode) {
+      case QRMode.MODE_NUMBER    : return 14;
+      case QRMode.MODE_ALPHA_NUM : return 13;
+      case QRMode.MODE_8BIT_BYTE : return 16;
+      case QRMode.MODE_KANJI     : return 12;
+      default :
+        throw 'mode:' + mode;
+      }
+
+    } else {
+      throw 'type:' + type;
+    }
+  };
+
+  _this.getLostPoint = function(qrcode) {
+
+    const moduleCount = qrcode.getModuleCount();
+
+    let lostPoint = 0;
+
+    // LEVEL1
+
+    for (let row = 0; row < moduleCount; row += 1) {
+      for (let col = 0; col < moduleCount; col += 1) {
+
+        let sameCount = 0;
+        const dark = qrcode.isDark(row, col);
+
+        for (let r = -1; r <= 1; r += 1) {
+
+          if (row + r < 0 || moduleCount <= row + r) {
+            continue;
+          }
+
+          for (let c = -1; c <= 1; c += 1) {
+
+            if (col + c < 0 || moduleCount <= col + c) {
+              continue;
+            }
+
+            if (r == 0 && c == 0) {
+              continue;
+            }
+
+            if (dark == qrcode.isDark(row + r, col + c) ) {
+              sameCount += 1;
+            }
+          }
+        }
+
+        if (sameCount > 5) {
+          lostPoint += (3 + sameCount - 5);
+        }
+      }
+    };
+
+    // LEVEL2
+
+    for (let row = 0; row < moduleCount - 1; row += 1) {
+      for (let col = 0; col < moduleCount - 1; col += 1) {
+        let count = 0;
+        if (qrcode.isDark(row, col) ) count += 1;
+        if (qrcode.isDark(row + 1, col) ) count += 1;
+        if (qrcode.isDark(row, col + 1) ) count += 1;
+        if (qrcode.isDark(row + 1, col + 1) ) count += 1;
+        if (count == 0 || count == 4) {
+          lostPoint += 3;
+        }
+      }
+    }
+
+    // LEVEL3
+
+    for (let row = 0; row < moduleCount; row += 1) {
+      for (let col = 0; col < moduleCount - 6; col += 1) {
+        if (qrcode.isDark(row, col)
+            && !qrcode.isDark(row, col + 1)
+            &&  qrcode.isDark(row, col + 2)
+            &&  qrcode.isDark(row, col + 3)
+            &&  qrcode.isDark(row, col + 4)
+            && !qrcode.isDark(row, col + 5)
+            &&  qrcode.isDark(row, col + 6) ) {
+          lostPoint += 40;
+        }
+      }
+    }
+
+    for (let col = 0; col < moduleCount; col += 1) {
+      for (let row = 0; row < moduleCount - 6; row += 1) {
+        if (qrcode.isDark(row, col)
+            && !qrcode.isDark(row + 1, col)
+            &&  qrcode.isDark(row + 2, col)
+            &&  qrcode.isDark(row + 3, col)
+            &&  qrcode.isDark(row + 4, col)
+            && !qrcode.isDark(row + 5, col)
+            &&  qrcode.isDark(row + 6, col) ) {
+          lostPoint += 40;
+        }
+      }
+    }
+
+    // LEVEL4
+
+    let darkCount = 0;
+
+    for (let col = 0; col < moduleCount; col += 1) {
+      for (let row = 0; row < moduleCount; row += 1) {
+        if (qrcode.isDark(row, col) ) {
+          darkCount += 1;
+        }
+      }
+    }
+
+    const ratio = Math.abs(100 * darkCount / moduleCount / moduleCount - 50) / 5;
+    lostPoint += ratio * 10;
+
+    return lostPoint;
+  };
+
+  return _this;
+}();
+
+//---------------------------------------------------------------------
+// QRMath
+//---------------------------------------------------------------------
+
+const QRMath = function() {
+
+  const EXP_TABLE = new Array(256);
+  const LOG_TABLE = new Array(256);
+
+  // initialize tables
+  for (let i = 0; i < 8; i += 1) {
+    EXP_TABLE[i] = 1 << i;
+  }
+  for (let i = 8; i < 256; i += 1) {
+    EXP_TABLE[i] = EXP_TABLE[i - 4]
+      ^ EXP_TABLE[i - 5]
+      ^ EXP_TABLE[i - 6]
+      ^ EXP_TABLE[i - 8];
+  }
+  for (let i = 0; i < 255; i += 1) {
+    LOG_TABLE[EXP_TABLE[i] ] = i;
+  }
+
+  const _this = {};
+
+  _this.glog = function(n) {
+
+    if (n < 1) {
+      throw 'glog(' + n + ')';
+    }
+
+    return LOG_TABLE[n];
+  };
+
+  _this.gexp = function(n) {
+
+    while (n < 0) {
+      n += 255;
+    }
+
+    while (n >= 256) {
+      n -= 255;
+    }
+
+    return EXP_TABLE[n];
+  };
+
+  return _this;
+}();
+
+//---------------------------------------------------------------------
+// qrPolynomial
+//---------------------------------------------------------------------
+
+const qrPolynomial = function(num, shift) {
+
+  if (typeof num.length == 'undefined') {
+    throw num.length + '/' + shift;
+  }
+
+  const _num = function() {
+    let offset = 0;
+    while (offset < num.length && num[offset] == 0) {
+      offset += 1;
+    }
+    const _num = new Array(num.length - offset + shift);
+    for (let i = 0; i < num.length - offset; i += 1) {
+      _num[i] = num[i + offset];
+    }
+    return _num;
+  }();
+
+  const _this = {};
+
+  _this.getAt = function(index) {
+    return _num[index];
+  };
+
+  _this.getLength = function() {
+    return _num.length;
+  };
+
+  _this.multiply = function(e) {
+
+    const num = new Array(_this.getLength() + e.getLength() - 1);
+
+    for (let i = 0; i < _this.getLength(); i += 1) {
+      for (let j = 0; j < e.getLength(); j += 1) {
+        num[i + j] ^= QRMath.gexp(QRMath.glog(_this.getAt(i) ) + QRMath.glog(e.getAt(j) ) );
+      }
+    }
+
+    return qrPolynomial(num, 0);
+  };
+
+  _this.mod = function(e) {
+
+    if (_this.getLength() - e.getLength() < 0) {
+      return _this;
+    }
+
+    const ratio = QRMath.glog(_this.getAt(0) ) - QRMath.glog(e.getAt(0) );
+
+    const num = new Array(_this.getLength() );
+    for (let i = 0; i < _this.getLength(); i += 1) {
+      num[i] = _this.getAt(i);
+    }
+
+    for (let i = 0; i < e.getLength(); i += 1) {
+      num[i] ^= QRMath.gexp(QRMath.glog(e.getAt(i) ) + ratio);
+    }
+
+    // recursive call
+    return qrPolynomial(num, 0).mod(e);
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// QRRSBlock
+//---------------------------------------------------------------------
+
+const QRRSBlock = function() {
+
+  const RS_BLOCK_TABLE = [
+
+    // L
+    // M
+    // Q
+    // H
+
+    // 1
+    [1, 26, 19],
+    [1, 26, 16],
+    [1, 26, 13],
+    [1, 26, 9],
+
+    // 2
+    [1, 44, 34],
+    [1, 44, 28],
+    [1, 44, 22],
+    [1, 44, 16],
+
+    // 3
+    [1, 70, 55],
+    [1, 70, 44],
+    [2, 35, 17],
+    [2, 35, 13],
+
+    // 4
+    [1, 100, 80],
+    [2, 50, 32],
+    [2, 50, 24],
+    [4, 25, 9],
+
+    // 5
+    [1, 134, 108],
+    [2, 67, 43],
+    [2, 33, 15, 2, 34, 16],
+    [2, 33, 11, 2, 34, 12],
+
+    // 6
+    [2, 86, 68],
+    [4, 43, 27],
+    [4, 43, 19],
+    [4, 43, 15],
+
+    // 7
+    [2, 98, 78],
+    [4, 49, 31],
+    [2, 32, 14, 4, 33, 15],
+    [4, 39, 13, 1, 40, 14],
+
+    // 8
+    [2, 121, 97],
+    [2, 60, 38, 2, 61, 39],
+    [4, 40, 18, 2, 41, 19],
+    [4, 40, 14, 2, 41, 15],
+
+    // 9
+    [2, 146, 116],
+    [3, 58, 36, 2, 59, 37],
+    [4, 36, 16, 4, 37, 17],
+    [4, 36, 12, 4, 37, 13],
+
+    // 10
+    [2, 86, 68, 2, 87, 69],
+    [4, 69, 43, 1, 70, 44],
+    [6, 43, 19, 2, 44, 20],
+    [6, 43, 15, 2, 44, 16],
+
+    // 11
+    [4, 101, 81],
+    [1, 80, 50, 4, 81, 51],
+    [4, 50, 22, 4, 51, 23],
+    [3, 36, 12, 8, 37, 13],
+
+    // 12
+    [2, 116, 92, 2, 117, 93],
+    [6, 58, 36, 2, 59, 37],
+    [4, 46, 20, 6, 47, 21],
+    [7, 42, 14, 4, 43, 15],
+
+    // 13
+    [4, 133, 107],
+    [8, 59, 37, 1, 60, 38],
+    [8, 44, 20, 4, 45, 21],
+    [12, 33, 11, 4, 34, 12],
+
+    // 14
+    [3, 145, 115, 1, 146, 116],
+    [4, 64, 40, 5, 65, 41],
+    [11, 36, 16, 5, 37, 17],
+    [11, 36, 12, 5, 37, 13],
+
+    // 15
+    [5, 109, 87, 1, 110, 88],
+    [5, 65, 41, 5, 66, 42],
+    [5, 54, 24, 7, 55, 25],
+    [11, 36, 12, 7, 37, 13],
+
+    // 16
+    [5, 122, 98, 1, 123, 99],
+    [7, 73, 45, 3, 74, 46],
+    [15, 43, 19, 2, 44, 20],
+    [3, 45, 15, 13, 46, 16],
+
+    // 17
+    [1, 135, 107, 5, 136, 108],
+    [10, 74, 46, 1, 75, 47],
+    [1, 50, 22, 15, 51, 23],
+    [2, 42, 14, 17, 43, 15],
+
+    // 18
+    [5, 150, 120, 1, 151, 121],
+    [9, 69, 43, 4, 70, 44],
+    [17, 50, 22, 1, 51, 23],
+    [2, 42, 14, 19, 43, 15],
+
+    // 19
+    [3, 141, 113, 4, 142, 114],
+    [3, 70, 44, 11, 71, 45],
+    [17, 47, 21, 4, 48, 22],
+    [9, 39, 13, 16, 40, 14],
+
+    // 20
+    [3, 135, 107, 5, 136, 108],
+    [3, 67, 41, 13, 68, 42],
+    [15, 54, 24, 5, 55, 25],
+    [15, 43, 15, 10, 44, 16],
+
+    // 21
+    [4, 144, 116, 4, 145, 117],
+    [17, 68, 42],
+    [17, 50, 22, 6, 51, 23],
+    [19, 46, 16, 6, 47, 17],
+
+    // 22
+    [2, 139, 111, 7, 140, 112],
+    [17, 74, 46],
+    [7, 54, 24, 16, 55, 25],
+    [34, 37, 13],
+
+    // 23
+    [4, 151, 121, 5, 152, 122],
+    [4, 75, 47, 14, 76, 48],
+    [11, 54, 24, 14, 55, 25],
+    [16, 45, 15, 14, 46, 16],
+
+    // 24
+    [6, 147, 117, 4, 148, 118],
+    [6, 73, 45, 14, 74, 46],
+    [11, 54, 24, 16, 55, 25],
+    [30, 46, 16, 2, 47, 17],
+
+    // 25
+    [8, 132, 106, 4, 133, 107],
+    [8, 75, 47, 13, 76, 48],
+    [7, 54, 24, 22, 55, 25],
+    [22, 45, 15, 13, 46, 16],
+
+    // 26
+    [10, 142, 114, 2, 143, 115],
+    [19, 74, 46, 4, 75, 47],
+    [28, 50, 22, 6, 51, 23],
+    [33, 46, 16, 4, 47, 17],
+
+    // 27
+    [8, 152, 122, 4, 153, 123],
+    [22, 73, 45, 3, 74, 46],
+    [8, 53, 23, 26, 54, 24],
+    [12, 45, 15, 28, 46, 16],
+
+    // 28
+    [3, 147, 117, 10, 148, 118],
+    [3, 73, 45, 23, 74, 46],
+    [4, 54, 24, 31, 55, 25],
+    [11, 45, 15, 31, 46, 16],
+
+    // 29
+    [7, 146, 116, 7, 147, 117],
+    [21, 73, 45, 7, 74, 46],
+    [1, 53, 23, 37, 54, 24],
+    [19, 45, 15, 26, 46, 16],
+
+    // 30
+    [5, 145, 115, 10, 146, 116],
+    [19, 75, 47, 10, 76, 48],
+    [15, 54, 24, 25, 55, 25],
+    [23, 45, 15, 25, 46, 16],
+
+    // 31
+    [13, 145, 115, 3, 146, 116],
+    [2, 74, 46, 29, 75, 47],
+    [42, 54, 24, 1, 55, 25],
+    [23, 45, 15, 28, 46, 16],
+
+    // 32
+    [17, 145, 115],
+    [10, 74, 46, 23, 75, 47],
+    [10, 54, 24, 35, 55, 25],
+    [19, 45, 15, 35, 46, 16],
+
+    // 33
+    [17, 145, 115, 1, 146, 116],
+    [14, 74, 46, 21, 75, 47],
+    [29, 54, 24, 19, 55, 25],
+    [11, 45, 15, 46, 46, 16],
+
+    // 34
+    [13, 145, 115, 6, 146, 116],
+    [14, 74, 46, 23, 75, 47],
+    [44, 54, 24, 7, 55, 25],
+    [59, 46, 16, 1, 47, 17],
+
+    // 35
+    [12, 151, 121, 7, 152, 122],
+    [12, 75, 47, 26, 76, 48],
+    [39, 54, 24, 14, 55, 25],
+    [22, 45, 15, 41, 46, 16],
+
+    // 36
+    [6, 151, 121, 14, 152, 122],
+    [6, 75, 47, 34, 76, 48],
+    [46, 54, 24, 10, 55, 25],
+    [2, 45, 15, 64, 46, 16],
+
+    // 37
+    [17, 152, 122, 4, 153, 123],
+    [29, 74, 46, 14, 75, 47],
+    [49, 54, 24, 10, 55, 25],
+    [24, 45, 15, 46, 46, 16],
+
+    // 38
+    [4, 152, 122, 18, 153, 123],
+    [13, 74, 46, 32, 75, 47],
+    [48, 54, 24, 14, 55, 25],
+    [42, 45, 15, 32, 46, 16],
+
+    // 39
+    [20, 147, 117, 4, 148, 118],
+    [40, 75, 47, 7, 76, 48],
+    [43, 54, 24, 22, 55, 25],
+    [10, 45, 15, 67, 46, 16],
+
+    // 40
+    [19, 148, 118, 6, 149, 119],
+    [18, 75, 47, 31, 76, 48],
+    [34, 54, 24, 34, 55, 25],
+    [20, 45, 15, 61, 46, 16]
+  ];
+
+  const qrRSBlock = function(totalCount, dataCount) {
+    const _this = {};
+    _this.totalCount = totalCount;
+    _this.dataCount = dataCount;
+    return _this;
+  };
+
+  const _this = {};
+
+  const getRsBlockTable = function(typeNumber, errorCorrectionLevel) {
+
+    switch(errorCorrectionLevel) {
+    case QRErrorCorrectionLevel.L :
+      return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 0];
+    case QRErrorCorrectionLevel.M :
+      return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 1];
+    case QRErrorCorrectionLevel.Q :
+      return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 2];
+    case QRErrorCorrectionLevel.H :
+      return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 3];
+    default :
+      return undefined;
+    }
+  };
+
+  _this.getRSBlocks = function(typeNumber, errorCorrectionLevel) {
+
+    const rsBlock = getRsBlockTable(typeNumber, errorCorrectionLevel);
+
+    if (typeof rsBlock == 'undefined') {
+      throw 'bad rs block @ typeNumber:' + typeNumber +
+          '/errorCorrectionLevel:' + errorCorrectionLevel;
+    }
+
+    const length = rsBlock.length / 3;
+
+    const list = [];
+
+    for (let i = 0; i < length; i += 1) {
+
+      const count = rsBlock[i * 3 + 0];
+      const totalCount = rsBlock[i * 3 + 1];
+      const dataCount = rsBlock[i * 3 + 2];
+
+      for (let j = 0; j < count; j += 1) {
+        list.push(qrRSBlock(totalCount, dataCount) );
+      }
+    }
+
+    return list;
+  };
+
+  return _this;
+}();
+
+//---------------------------------------------------------------------
+// qrBitBuffer
+//---------------------------------------------------------------------
+
+const qrBitBuffer = function() {
+
+  const _buffer = [];
+  let _length = 0;
+
+  const _this = {};
+
+  _this.getBuffer = function() {
+    return _buffer;
+  };
+
+  _this.getAt = function(index) {
+    const bufIndex = Math.floor(index / 8);
+    return ( (_buffer[bufIndex] >>> (7 - index % 8) ) & 1) == 1;
+  };
+
+  _this.put = function(num, length) {
+    for (let i = 0; i < length; i += 1) {
+      _this.putBit( ( (num >>> (length - i - 1) ) & 1) == 1);
+    }
+  };
+
+  _this.getLengthInBits = function() {
+    return _length;
+  };
+
+  _this.putBit = function(bit) {
+
+    const bufIndex = Math.floor(_length / 8);
+    if (_buffer.length <= bufIndex) {
+      _buffer.push(0);
+    }
+
+    if (bit) {
+      _buffer[bufIndex] |= (0x80 >>> (_length % 8) );
+    }
+
+    _length += 1;
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// qrNumber
+//---------------------------------------------------------------------
+
+const qrNumber = function(data) {
+
+  const _mode = QRMode.MODE_NUMBER;
+  const _data = data;
+
+  const _this = {};
+
+  _this.getMode = function() {
+    return _mode;
+  };
+
+  _this.getLength = function(buffer) {
+    return _data.length;
+  };
+
+  _this.write = function(buffer) {
+
+    const data = _data;
+
+    let i = 0;
+
+    while (i + 2 < data.length) {
+      buffer.put(strToNum(data.substring(i, i + 3) ), 10);
+      i += 3;
+    }
+
+    if (i < data.length) {
+      if (data.length - i == 1) {
+        buffer.put(strToNum(data.substring(i, i + 1) ), 4);
+      } else if (data.length - i == 2) {
+        buffer.put(strToNum(data.substring(i, i + 2) ), 7);
+      }
+    }
+  };
+
+  const strToNum = function(s) {
+    let num = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      num = num * 10 + chatToNum(s.charAt(i) );
+    }
+    return num;
+  };
+
+  const chatToNum = function(c) {
+    if ('0' <= c && c <= '9') {
+      return c.charCodeAt(0) - '0'.charCodeAt(0);
+    }
+    throw 'illegal char :' + c;
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// qrAlphaNum
+//---------------------------------------------------------------------
+
+const qrAlphaNum = function(data) {
+
+  const _mode = QRMode.MODE_ALPHA_NUM;
+  const _data = data;
+
+  const _this = {};
+
+  _this.getMode = function() {
+    return _mode;
+  };
+
+  _this.getLength = function(buffer) {
+    return _data.length;
+  };
+
+  _this.write = function(buffer) {
+
+    const s = _data;
+
+    let i = 0;
+
+    while (i + 1 < s.length) {
+      buffer.put(
+        getCode(s.charAt(i) ) * 45 +
+        getCode(s.charAt(i + 1) ), 11);
+      i += 2;
+    }
+
+    if (i < s.length) {
+      buffer.put(getCode(s.charAt(i) ), 6);
+    }
+  };
+
+  const getCode = function(c) {
+
+    if ('0' <= c && c <= '9') {
+      return c.charCodeAt(0) - '0'.charCodeAt(0);
+    } else if ('A' <= c && c <= 'Z') {
+      return c.charCodeAt(0) - 'A'.charCodeAt(0) + 10;
+    } else {
+      switch (c) {
+      case '\u0020' : return 36;
+      case '$' : return 37;
+      case '%' : return 38;
+      case '*' : return 39;
+      case '+' : return 40;
+      case '-' : return 41;
+      case '.' : return 42;
+      case '/' : return 43;
+      case ':' : return 44;
+      default :
+        throw 'illegal char :' + c;
+      }
+    }
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// qr8BitByte
+//---------------------------------------------------------------------
+
+const qr8BitByte = function(data) {
+
+  const _mode = QRMode.MODE_8BIT_BYTE;
+  const _data = data;
+  const _bytes = qrcode.stringToBytes(data);
+
+  const _this = {};
+
+  _this.getMode = function() {
+    return _mode;
+  };
+
+  _this.getLength = function(buffer) {
+    return _bytes.length;
+  };
+
+  _this.write = function(buffer) {
+    for (let i = 0; i < _bytes.length; i += 1) {
+      buffer.put(_bytes[i], 8);
+    }
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// qrKanji
+//---------------------------------------------------------------------
+
+const qrKanji = function(data) {
+
+  const _mode = QRMode.MODE_KANJI;
+  const _data = data;
+
+  const stringToBytes = qrcode.stringToBytes;
+  !function(c, code) {
+    // self test for sjis support.
+    const test = stringToBytes(c);
+    if (test.length != 2 || ( (test[0] << 8) | test[1]) != code) {
+      throw 'sjis not supported.';
+    }
+  }('\u53cb', 0x9746);
+
+  const _bytes = stringToBytes(data);
+
+  const _this = {};
+
+  _this.getMode = function() {
+    return _mode;
+  };
+
+  _this.getLength = function(buffer) {
+    return ~~(_bytes.length / 2);
+  };
+
+  _this.write = function(buffer) {
+
+    const data = _bytes;
+
+    let i = 0;
+
+    while (i + 1 < data.length) {
+
+      let c = ( (0xff & data[i]) << 8) | (0xff & data[i + 1]);
+
+      if (0x8140 <= c && c <= 0x9FFC) {
+        c -= 0x8140;
+      } else if (0xE040 <= c && c <= 0xEBBF) {
+        c -= 0xC140;
+      } else {
+        throw 'illegal char at ' + (i + 1) + '/' + c;
+      }
+
+      c = ( (c >>> 8) & 0xff) * 0xC0 + (c & 0xff);
+
+      buffer.put(c, 13);
+
+      i += 2;
+    }
+
+    if (i < data.length) {
+      throw 'illegal char at ' + (i + 1);
+    }
+  };
+
+  return _this;
+};
+
+//=====================================================================
+// GIF Support etc.
+//
+
+//---------------------------------------------------------------------
+// byteArrayOutputStream
+//---------------------------------------------------------------------
+
+const byteArrayOutputStream = function() {
+
+  const _bytes = [];
+
+  const _this = {};
+
+  _this.writeByte = function(b) {
+    _bytes.push(b & 0xff);
+  };
+
+  _this.writeShort = function(i) {
+    _this.writeByte(i);
+    _this.writeByte(i >>> 8);
+  };
+
+  _this.writeBytes = function(b, off, len) {
+    off = off || 0;
+    len = len || b.length;
+    for (let i = 0; i < len; i += 1) {
+      _this.writeByte(b[i + off]);
+    }
+  };
+
+  _this.writeString = function(s) {
+    for (let i = 0; i < s.length; i += 1) {
+      _this.writeByte(s.charCodeAt(i) );
+    }
+  };
+
+  _this.toByteArray = function() {
+    return _bytes;
+  };
+
+  _this.toString = function() {
+    let s = '';
+    s += '[';
+    for (let i = 0; i < _bytes.length; i += 1) {
+      if (i > 0) {
+        s += ',';
+      }
+      s += _bytes[i];
+    }
+    s += ']';
+    return s;
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// base64EncodeOutputStream
+//---------------------------------------------------------------------
+
+const base64EncodeOutputStream = function() {
+
+  let _buffer = 0;
+  let _buflen = 0;
+  let _length = 0;
+  let _base64 = '';
+
+  const _this = {};
+
+  const writeEncoded = function(b) {
+    _base64 += String.fromCharCode(encode(b & 0x3f) );
+  };
+
+  const encode = function(n) {
+    if (n < 0) {
+      throw 'n:' + n;
+    } else if (n < 26) {
+      return 0x41 + n;
+    } else if (n < 52) {
+      return 0x61 + (n - 26);
+    } else if (n < 62) {
+      return 0x30 + (n - 52);
+    } else if (n == 62) {
+      return 0x2b;
+    } else if (n == 63) {
+      return 0x2f;
+    } else {
+      throw 'n:' + n;
+    }
+  };
+
+  _this.writeByte = function(n) {
+
+    _buffer = (_buffer << 8) | (n & 0xff);
+    _buflen += 8;
+    _length += 1;
+
+    while (_buflen >= 6) {
+      writeEncoded(_buffer >>> (_buflen - 6) );
+      _buflen -= 6;
+    }
+  };
+
+  _this.flush = function() {
+
+    if (_buflen > 0) {
+      writeEncoded(_buffer << (6 - _buflen) );
+      _buffer = 0;
+      _buflen = 0;
+    }
+
+    if (_length % 3 != 0) {
+      // padding
+      const padlen = 3 - _length % 3;
+      for (let i = 0; i < padlen; i += 1) {
+        _base64 += '=';
+      }
+    }
+  };
+
+  _this.toString = function() {
+    return _base64;
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// base64DecodeInputStream
+//---------------------------------------------------------------------
+
+const base64DecodeInputStream = function(str) {
+
+  const _str = str;
+  let _pos = 0;
+  let _buffer = 0;
+  let _buflen = 0;
+
+  const _this = {};
+
+  _this.read = function() {
+
+    while (_buflen < 8) {
+
+      if (_pos >= _str.length) {
+        if (_buflen == 0) {
+          return -1;
+        }
+        throw 'unexpected end of file./' + _buflen;
+      }
+
+      const c = _str.charAt(_pos);
+      _pos += 1;
+
+      if (c == '=') {
+        _buflen = 0;
+        return -1;
+      } else if (c.match(/^\s$/) ) {
+        // ignore if whitespace.
+        continue;
+      }
+
+      _buffer = (_buffer << 6) | decode(c.charCodeAt(0) );
+      _buflen += 6;
+    }
+
+    const n = (_buffer >>> (_buflen - 8) ) & 0xff;
+    _buflen -= 8;
+    return n;
+  };
+
+  const decode = function(c) {
+    if (0x41 <= c && c <= 0x5a) {
+      return c - 0x41;
+    } else if (0x61 <= c && c <= 0x7a) {
+      return c - 0x61 + 26;
+    } else if (0x30 <= c && c <= 0x39) {
+      return c - 0x30 + 52;
+    } else if (c == 0x2b) {
+      return 62;
+    } else if (c == 0x2f) {
+      return 63;
+    } else {
+      throw 'c:' + c;
+    }
+  };
+
+  return _this;
+};
+
+//---------------------------------------------------------------------
+// gifImage (B/W)
+//---------------------------------------------------------------------
+
+const gifImage = function(width, height) {
+
+  const _width = width;
+  const _height = height;
+  const _data = new Array(width * height);
+
+  const _this = {};
+
+  _this.setPixel = function(x, y, pixel) {
+    _data[y * _width + x] = pixel;
+  };
+
+  _this.write = function(out) {
+
+    //---------------------------------
+    // GIF Signature
+
+    out.writeString('GIF87a');
+
+    //---------------------------------
+    // Screen Descriptor
+
+    out.writeShort(_width);
+    out.writeShort(_height);
+
+    out.writeByte(0x80); // 2bit
+    out.writeByte(0);
+    out.writeByte(0);
+
+    //---------------------------------
+    // Global Color Map
+
+    // black
+    out.writeByte(0x00);
+    out.writeByte(0x00);
+    out.writeByte(0x00);
+
+    // white
+    out.writeByte(0xff);
+    out.writeByte(0xff);
+    out.writeByte(0xff);
+
+    //---------------------------------
+    // Image Descriptor
+
+    out.writeString(',');
+    out.writeShort(0);
+    out.writeShort(0);
+    out.writeShort(_width);
+    out.writeShort(_height);
+    out.writeByte(0);
+
+    //---------------------------------
+    // Local Color Map
+
+    //---------------------------------
+    // Raster Data
+
+    const lzwMinCodeSize = 2;
+    const raster = getLZWRaster(lzwMinCodeSize);
+
+    out.writeByte(lzwMinCodeSize);
+
+    let offset = 0;
+
+    while (raster.length - offset > 255) {
+      out.writeByte(255);
+      out.writeBytes(raster, offset, 255);
+      offset += 255;
+    }
+
+    out.writeByte(raster.length - offset);
+    out.writeBytes(raster, offset, raster.length - offset);
+    out.writeByte(0x00);
+
+    //---------------------------------
+    // GIF Terminator
+    out.writeString(';');
+  };
+
+  const bitOutputStream = function(out) {
+
+    const _out = out;
+    let _bitLength = 0;
+    let _bitBuffer = 0;
+
+    const _this = {};
+
+    _this.write = function(data, length) {
+
+      if ( (data >>> length) != 0) {
+        throw 'length over';
+      }
+
+      while (_bitLength + length >= 8) {
+        _out.writeByte(0xff & ( (data << _bitLength) | _bitBuffer) );
+        length -= (8 - _bitLength);
+        data >>>= (8 - _bitLength);
+        _bitBuffer = 0;
+        _bitLength = 0;
+      }
+
+      _bitBuffer = (data << _bitLength) | _bitBuffer;
+      _bitLength = _bitLength + length;
+    };
+
+    _this.flush = function() {
+      if (_bitLength > 0) {
+        _out.writeByte(_bitBuffer);
+      }
+    };
+
+    return _this;
+  };
+
+  const getLZWRaster = function(lzwMinCodeSize) {
+
+    const clearCode = 1 << lzwMinCodeSize;
+    const endCode = (1 << lzwMinCodeSize) + 1;
+    let bitLength = lzwMinCodeSize + 1;
+
+    // Setup LZWTable
+    const table = lzwTable();
+
+    for (let i = 0; i < clearCode; i += 1) {
+      table.add(String.fromCharCode(i) );
+    }
+    table.add(String.fromCharCode(clearCode) );
+    table.add(String.fromCharCode(endCode) );
+
+    const byteOut = byteArrayOutputStream();
+    const bitOut = bitOutputStream(byteOut);
+
+    // clear code
+    bitOut.write(clearCode, bitLength);
+
+    let dataIndex = 0;
+
+    let s = String.fromCharCode(_data[dataIndex]);
+    dataIndex += 1;
+
+    while (dataIndex < _data.length) {
+
+      const c = String.fromCharCode(_data[dataIndex]);
+      dataIndex += 1;
+
+      if (table.contains(s + c) ) {
+
+        s = s + c;
+
+      } else {
+
+        bitOut.write(table.indexOf(s), bitLength);
+
+        if (table.size() < 0xfff) {
+
+          if (table.size() == (1 << bitLength) ) {
+            bitLength += 1;
+          }
+
+          table.add(s + c);
+        }
+
+        s = c;
+      }
+    }
+
+    bitOut.write(table.indexOf(s), bitLength);
+
+    // end code
+    bitOut.write(endCode, bitLength);
+
+    bitOut.flush();
+
+    return byteOut.toByteArray();
+  };
+
+  const lzwTable = function() {
+
+    const _map = {};
+    let _size = 0;
+
+    const _this = {};
+
+    _this.add = function(key) {
+      if (_this.contains(key) ) {
+        throw 'dup key:' + key;
+      }
+      _map[key] = _size;
+      _size += 1;
+    };
+
+    _this.size = function() {
+      return _size;
+    };
+
+    _this.indexOf = function(key) {
+      return _map[key];
+    };
+
+    _this.contains = function(key) {
+      return typeof _map[key] != 'undefined';
+    };
+
+    return _this;
+  };
+
+  return _this;
+};
+
+const createDataURL = function(width, height, getPixel) {
+  const gif = gifImage(width, height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      gif.setPixel(x, y, getPixel(x, y) );
+    }
+  }
+
+  const b = byteArrayOutputStream();
+  gif.write(b);
+
+  const base64 = base64EncodeOutputStream();
+  const bytes = b.toByteArray();
+  for (let i = 0; i < bytes.length; i += 1) {
+    base64.writeByte(bytes[i]);
+  }
+  base64.flush();
+
+  return 'data:image/gif;base64,' + base64;
+};
+
+
+
+const stringToBytes = qrcode.stringToBytes;
+
+// ZecBonus — Zcash helpers: address checks (bech32 / bech32m / base58check)
+// and ZIP-321 payment request URIs. Pure JS, no network, works in browser and Node.
+
+// ---------- SHA-256 (for base58check of transparent addresses) ----------
+const K = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+function sha256(data) {
+  const l = data.length, bl = ((l + 9 + 63) >> 6) << 6;
+  const m = new Uint8Array(bl); m.set(data); m[l] = 0x80;
+  const dv = new DataView(m.buffer); dv.setUint32(bl - 4, (l * 8) >>> 0); dv.setUint32(bl - 8, Math.floor(l / 0x20000000));
+  const h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const w = new Uint32Array(64); const r = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let o = 0; o < bl; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = r(w[i-15],7) ^ r(w[i-15],18) ^ (w[i-15] >>> 3), s1 = r(w[i-2],17) ^ r(w[i-2],19) ^ (w[i-2] >>> 10);
+      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+    }
+    let [a,b,c,d,e,f,g,hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (hh + (r(e,6) ^ r(e,11) ^ r(e,25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+      const t2 = ((r(a,2) ^ r(a,13) ^ r(a,22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+  }
+  const out = new Uint8Array(32); const odv = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) odv.setUint32(i * 4, h[i]); return out;
+}
+
+// ---------- base58check (transparent t-addresses) ----------
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function base58decode(s) {
+  let n = 0n; for (const ch of s) { const v = B58.indexOf(ch); if (v < 0) return null; n = n * 58n + BigInt(v); }
+  const bytes = []; while (n > 0n) { bytes.unshift(Number(n & 0xffn)); n >>= 8n; }
+  for (const ch of s) { if (ch === '1') bytes.unshift(0); else break; }
+  return new Uint8Array(bytes);
+}
+const T_PREFIX = { '1cb8': ['mainnet','p2pkh'], '1cbd': ['mainnet','p2sh'], '1d25': ['testnet','p2pkh'], '1cba': ['testnet','p2sh'] };
+
+// ---------- bech32 / bech32m (Sapling, Unified) ----------
+const CS = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+function polymod(v) { const G = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3]; let c = 1;
+  for (const x of v) { const b = c >>> 25; c = ((c & 0x1ffffff) << 5) ^ x; for (let i = 0; i < 5; i++) if ((b >>> i) & 1) c ^= G[i]; } return c >>> 0; }
+function bech32check(str) {
+  if (str !== str.toLowerCase() && str !== str.toUpperCase()) return null;
+  const s = str.toLowerCase(), p = s.lastIndexOf('1'); if (p < 1 || p + 7 > s.length) return null;
+  const hrp = s.slice(0, p), data = [];
+  for (const ch of s.slice(p + 1)) { const v = CS.indexOf(ch); if (v < 0) return null; data.push(v); }
+  const exp = [...[...hrp].map(c => c.charCodeAt(0) >> 5), 0, ...[...hrp].map(c => c.charCodeAt(0) & 31)];
+  const pm = polymod([...exp, ...data]);
+  const variant = pm === 1 ? 'bech32' : pm === 0x2bc830a3 ? 'bech32m' : null;
+  if (!variant) return null;
+  return { hrp, variant, words: data.slice(0, -6) };
+}
+
+/** Detect and validate a Zcash address. Returns {valid, kind, network, shielded, reason}. */
+function checkAddress(addr) {
+  const a = (addr || '').trim();
+  if (!a) return { valid: false, reason: 'пустой адрес' };
+  if (a[0] === 't') {
+    const raw = base58decode(a);
+    if (!raw || raw.length !== 26) return { valid: false, reason: 'неверная длина base58' };
+    const sum = sha256(sha256(raw.slice(0, 22)));
+    for (let i = 0; i < 4; i++) if (sum[i] !== raw[22 + i]) return { valid: false, reason: 'неверная контрольная сумма' };
+    const pre = [...raw.slice(0, 2)].map(b => b.toString(16).padStart(2, '0')).join('');
+    const t = T_PREFIX[pre]; if (!t) return { valid: false, reason: 'неизвестный префикс' };
+    return { valid: true, kind: 'transparent', network: t[0], shielded: false };
+  }
+  const b = bech32check(a);
+  if (!b) return { valid: false, reason: 'неверная контрольная сумма bech32' };
+  const map = {
+    zs: ['sapling', 'mainnet', 'bech32'], ztestsapling: ['sapling', 'testnet', 'bech32'],
+    u: ['unified', 'mainnet', 'bech32m'], utest: ['unified', 'testnet', 'bech32m'],
+  };
+  const m = map[b.hrp]; if (!m) return { valid: false, reason: 'неизвестный HRP ' + b.hrp };
+  if (m[2] !== b.variant) return { valid: false, reason: 'неверный вариант контрольной суммы' };
+  return { valid: true, kind: m[0], network: m[1], shielded: true };
+}
+
+// ---------- base64url memo ----------
+const enc = new TextEncoder(), dec = new TextDecoder('utf-8', { fatal: true });
+function memoEncode(text) {
+  const bytes = enc.encode(text); if (bytes.length > 512) throw new Error('memo больше 512 байт');
+  let bin = ''; for (const x of bytes) bin += String.fromCharCode(x);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function memoDecode(b64u) {
+  if (!/^[A-Za-z0-9_-]*$/.test(b64u)) throw new Error('memo: недопустимые символы base64url');
+  const pad = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4);
+  const bin = atob(pad); const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  if (bytes.length > 512) throw new Error('memo больше 512 байт');
+  return dec.decode(bytes);
+}
+
+// ---------- amounts (zatoshi as BigInt, no floats) ----------
+function parseAmount(s) {
+  if (!/^[0-9]+(\.[0-9]{1,8})?$/.test(s)) throw new Error('неверная сумма: ' + s);
+  const [w, f = ''] = s.split('.'); const z = BigInt(w) * 100000000n + BigInt((f + '00000000').slice(0, 8));
+  if (z > 2100000000000000n) throw new Error('сумма больше 21 000 000 ZEC'); return z;
+}
+function formatAmount(z) {
+  const w = z / 100000000n, f = (z % 100000000n).toString().padStart(8, '0').replace(/0+$/, '');
+  return f ? `${w}.${f}` : `${w}`;
+}
+
+// ---------- ZIP-321 ----------
+/** payments: [{address, amount (zatoshi BigInt), memo (text), label, message}] */
+function buildURI(payments) {
+  if (!payments.length) throw new Error('нет платежей');
+  const q = []; let path = '';
+  payments.forEach((p, i) => {
+    const c = checkAddress(p.address); if (!c.valid) throw new Error('адрес: ' + c.reason);
+    if (p.memo && !c.shielded) throw new Error('memo нельзя на прозрачный адрес');
+    const idx = i === 0 ? '' : '.' + i;
+    if (i === 0 && payments.length === 1) path = p.address; else q.push(`address${idx}=${p.address}`);
+    if (p.amount != null) q.push(`amount${idx}=${formatAmount(p.amount)}`);
+    if (p.memo) q.push(`memo${idx}=${memoEncode(p.memo)}`);
+    if (p.label) q.push(`label${idx}=${encodeURIComponent(p.label)}`);
+    if (p.message) q.push(`message${idx}=${encodeURIComponent(p.message)}`);
+  });
+  return 'zcash:' + path + (q.length ? '?' + q.join('&') : '');
+}
+
+function parseURI(uri) {
+  if (!uri.startsWith('zcash:')) throw new Error('нет схемы zcash:');
+  const rest = uri.slice(6); if (rest.startsWith('//')) throw new Error('// не допускается');
+  const qi = rest.indexOf('?'); const path = qi < 0 ? rest : rest.slice(0, qi); const query = qi < 0 ? '' : rest.slice(qi + 1);
+  const pays = new Map(); const get = k => { if (!pays.has(k)) pays.set(k, {}); return pays.get(k); };
+  if (path) get('').address = path;
+  for (const part of query ? query.split('&') : []) {
+    const eq = part.indexOf('='); if (eq < 0) throw new Error('параметр без значения: ' + part);
+    const key = part.slice(0, eq), val = part.slice(eq + 1);
+    const m = /^([a-zA-Z][a-zA-Z0-9+-]*)(\.([1-9][0-9]{0,3}))?$/.exec(key); if (!m) throw new Error('неверное имя параметра: ' + key);
+    const name = m[1], idx = m[3] || '', p = get(idx);
+    const seen = (p._seen ||= new Set()); if (seen.has(name)) throw new Error('повтор параметра ' + key); seen.add(name);
+    if (name === 'address') { if (idx === '' && path) throw new Error('адрес задан дважды'); p.address = val; }
+    else if (name === 'amount') p.amount = parseAmount(val);
+    else if (name === 'memo') p.memo = memoDecode(val);
+    else if (name === 'label') p.label = decodeURIComponent(val);
+    else if (name === 'message') p.message = decodeURIComponent(val);
+    else if (name.startsWith('req-')) throw new Error('неподдерживаемый обязательный параметр ' + name);
+  }
+  const out = [];
+  for (const [idx, p] of [...pays.entries()].sort((a, b) => (+a[0] || 0) - (+b[0] || 0))) {
+    if (!p.address) throw new Error(`нет адреса для платежа "${idx}"`);
+    const c = checkAddress(p.address); if (!c.valid) throw new Error('адрес: ' + c.reason);
+    if (p.memo != null && !c.shielded) throw new Error('memo на прозрачном адресе');
+    delete p._seen; out.push({ index: idx, ...p, addressInfo: c });
+  }
+  return out;
+}
+
+// ZecRecord — private notarization of records on Zcash.
+// Salted leaf commitments -> Merkle tree -> one root in an encrypted Zcash memo.
+// Pure JS (no dependencies, no network). Works in the browser and in Node 18+.
+
+
+const VERSION = 'ZRV1';
+const te = new TextEncoder();
+
+// ---------- bytes / hex ----------
+const toHex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+function fromHex(h) {
+  if (typeof h !== 'string' || !/^([0-9a-f]{2})*$/i.test(h)) throw new Error('неверный hex');
+  return Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
+}
+function concat(...parts) {
+  const n = parts.reduce((s, p) => s + p.length, 0), out = new Uint8Array(n); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; } return out;
+}
+const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// Domain separation tags: a leaf can never be confused with an inner node.
+const TAG_LEAF = te.encode('ZRV1/leaf');
+const TAG_NODE = te.encode('ZRV1/node');
+
+/** SHA-256 of a document (bytes or string). */
+function docHash(data) { return sha256(typeof data === 'string' ? te.encode(data) : data); }
+
+/** A fresh 16-byte random salt (hides low-entropy records such as "present"). */
+function newSalt(rng = globalThis.crypto) {
+  const s = new Uint8Array(16); rng.getRandomValues(s); return s;
+}
+
+/** Leaf commitment = SHA256("ZRV1/leaf" || salt || SHA256(document)). */
+function leafHash(salt, dHash) {
+  if (salt.length !== 16) throw new Error('соль должна быть 16 байт');
+  if (dHash.length !== 32) throw new Error('хэш документа должен быть 32 байта');
+  return sha256(concat(TAG_LEAF, salt, dHash));
+}
+const nodeHash = (l, r) => sha256(concat(TAG_NODE, l, r));
+
+/** Build all tree levels. An odd last node is carried up unchanged (no duplication). */
+function buildTree(leaves) {
+  if (!leaves.length) throw new Error('нет записей');
+  const levels = [leaves];
+  while (levels.at(-1).length > 1) {
+    const cur = levels.at(-1), next = [];
+    for (let i = 0; i < cur.length; i += 2) next.push(i + 1 < cur.length ? nodeHash(cur[i], cur[i + 1]) : cur[i]);
+    levels.push(next);
+  }
+  return levels;
+}
+const rootOf = levels => levels.at(-1)[0];
+
+/** Inclusion proof for leaf #index: list of [side, siblingHex], side 'L' = sibling on the left. */
+function proofFor(levels, index) {
+  const path = []; let i = index;
+  for (let d = 0; d < levels.length - 1; d++) {
+    const lvl = levels[d], sib = i ^ 1;
+    if (sib < lvl.length) path.push([sib < i ? 'L' : 'R', toHex(lvl[sib])]);
+    i >>= 1;
+  }
+  return path;
+}
+function rootFromProof(leaf, path) {
+  let h = leaf;
+  for (const [side, hex] of path) {
+    if (side !== 'L' && side !== 'R') throw new Error('неверная сторона в доказательстве');
+    const s = fromHex(hex); if (s.length !== 32) throw new Error('неверный узел в доказательстве');
+    h = side === 'L' ? nodeHash(s, h) : nodeHash(h, s);
+  }
+  return h;
+}
+
+// ---------- memo ----------
+/** Memo text stored in the shielded note. Short label only; no personal data. */
+function anchorMemo(rootHex, count, label = '') {
+  const clean = String(label).replace(/[\r\n|]/g, ' ').slice(0, 120);
+  return `${VERSION}|root=${rootHex}|n=${count}${clean ? '|label=' + clean : ''}`;
+}
+function parseMemo(text) {
+  const t = String(text).trim();
+  // Accept a ZIP-321 URI, a base64url memo, or the plain memo text from a wallet.
+  if (t.startsWith('zcash:')) {
+    const p = parseURI(t).find(x => x.memo != null); if (!p) throw new Error('в ссылке нет memo');
+    return parseMemo(p.memo);
+  }
+  if (!t.startsWith(VERSION)) {
+    try { return parseMemo(memoDecode(t)); } catch { throw new Error('это не memo ZecRecord (ожидается ZRV1|root=…)'); }
+  }
+  const out = {};
+  for (const kv of t.split('|').slice(1)) { const i = kv.indexOf('='); if (i > 0) out[kv.slice(0, i)] = kv.slice(i + 1); }
+  if (!/^[0-9a-f]{64}$/.test(out.root || '')) throw new Error('в memo нет корректного root');
+  return { version: VERSION, root: out.root, n: Number(out.n), label: out.label || '' };
+}
+
+// ---------- batch registration (issuer) ----------
+/**
+ * records: [{ name, data (bytes|string) }]. Returns the batch with salts kept by the issuer,
+ * the Merkle root, the memo, a ZIP-321 anchor URI and a function to issue receipts.
+ */
+function createBatch(records, { label = '', address, amount = 10000n, rng } = {}) {
+  const items = records.map((r, i) => {
+    const salt = newSalt(rng), dh = docHash(r.data);
+    return { index: i, name: r.name, salt: toHex(salt), docHash: toHex(dh), leaf: leafHash(salt, dh) };
+  });
+  const levels = buildTree(items.map(x => x.leaf));
+  const root = toHex(rootOf(levels));
+  const memo = anchorMemo(root, items.length, label);
+  let uri = null;
+  if (address) {
+    const a = checkAddress(address);
+    if (!a.valid) throw new Error('адрес: ' + a.reason);
+    if (!a.shielded) throw new Error('нужен экранированный (shielded) адрес: memo шифруется только там');
+    uri = buildURI([{ address, amount, memo, message: 'ZecRecord anchor' }]);
+  }
+  return { version: VERSION, label, createdAt: new Date().toISOString(), root, count: items.length, memo, uri, address: address || null,
+    items: items.map(({ leaf, ...x }) => ({ ...x, leaf: toHex(leaf) })), levels };
+}
+
+/** Receipt for one record. anchor = { network, txid, address? }. Contains no other record's data. */
+function makeReceipt(batch, index, anchor = {}) {
+  const it = batch.items[index]; if (!it) throw new Error('нет записи #' + index);
+  return {
+    v: VERSION, label: batch.label, name: it.name, index, count: batch.count,
+    salt: it.salt, docHash: it.docHash, proof: proofFor(batch.levels, index), root: batch.root,
+    anchor: { network: anchor.network || 'testnet', txid: anchor.txid || null, address: anchor.address || batch.address || null, time: anchor.time || null },
+  };
+}
+
+// ---------- verification (anyone) ----------
+/**
+ * Verify a document against a receipt. Optional memoText = memo the verifier sees in the
+ * issuer's transaction (through a viewing key). Returns a list of checks.
+ */
+function verify(data, receipt, memoText) {
+  const checks = [];
+  const add = (ok, what, detail = '') => { checks.push({ ok, what, detail }); return ok; };
+  if (receipt?.v !== VERSION) { add(false, 'формат квитанции', 'ожидается ' + VERSION); return result(checks); }
+  const dh = toHex(docHash(data));
+  add(dh === receipt.docHash, 'файл совпадает с зарегистрированным', dh === receipt.docHash ? 'SHA-256 ' + dh.slice(0, 16) + '…' : 'файл изменён: SHA-256 другой');
+  let root;
+  try { root = toHex(rootFromProof(leafHash(fromHex(receipt.salt), fromHex(dh)), receipt.proof)); }
+  catch (e) { add(false, 'доказательство включения', e.message); return result(checks); }
+  add(root === receipt.root, 'запись входит в пакет (Merkle-доказательство)', root === receipt.root ? `${receipt.proof.length} шаг(а) до корня` : 'корень не сходится');
+  if (memoText != null && memoText !== '') {
+    try {
+      const m = parseMemo(memoText);
+      add(m.root === receipt.root, 'корень записан в Zcash memo', m.root === receipt.root ? 'memo транзакции содержит этот корень' : 'в memo другой корень');
+    } catch (e) { add(false, 'memo из Zcash', e.message); }
+  }
+  return result(checks);
+}
+function result(checks) { return { ok: checks.every(c => c.ok), checks }; }
+
+/** Receipt as one compact line (for a QR code on a printed certificate). */
+function receiptToLine(r) {
+  return [r.v, r.index, r.count, r.salt, r.docHash, r.root, r.proof.map(([s, h]) => s + h).join('.'), r.anchor?.txid || '', r.anchor?.network || 'testnet', encodeURIComponent(r.name || ''), encodeURIComponent(r.label || '')].join('~');
+}
+function receiptFromLine(line) {
+  const p = line.trim().split('~'); if (p[0] !== VERSION || p.length < 9) throw new Error('это не квитанция ZRV1');
+  return { v: p[0], index: +p[1], count: +p[2], salt: p[3], docHash: p[4], root: p[5],
+    proof: p[6] ? p[6].split('.').map(x => [x[0], x.slice(1)]) : [],
+    anchor: { txid: p[7] || null, network: p[8] }, name: decodeURIComponent(p[9] || ''), label: decodeURIComponent(p[10] || '') };
+}
+
+// ---------- attendance helper (the college use case) ----------
+/** One attendance row -> canonical text. Same input always gives the same bytes. */
+function attendanceRecord({ group, date, student, status }) {
+  const norm = s => String(s).normalize('NFC').trim().replace(/\s+/g, ' ');
+  return `ZRV-ATT|group=${norm(group)}|date=${norm(date)}|student=${norm(student)}|status=${norm(status)}`;
+}
+function parseAttendanceCSV(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const head = lines.shift().split(/[;,]/).map(s => s.trim().toLowerCase());
+  const col = n => head.indexOf(n);
+  for (const n of ['group', 'date', 'student', 'status']) if (col(n) < 0) throw new Error('в CSV нет колонки ' + n);
+  return lines.map(l => { const c = l.split(/[;,]/); return { group: c[col('group')], date: c[col('date')], student: c[col('student')], status: c[col('status')] }; });
+}
+
+const Z = { VERSION, toHex, fromHex, docHash, newSalt, leafHash, nodeHash, buildTree, rootOf, proofFor, rootFromProof, anchorMemo, parseMemo, createBatch, makeReceipt, verify, receiptToLine, receiptFromLine, attendanceRecord, parseAttendanceCSV };
+
+
+
+
+const $ = id => document.getElementById(id);
+let batch = null;              // current batch (issuer side, in memory only)
+let records = [];              // [{name, data}]
+
+// ---------- tabs ----------
+function show(tab) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('.tab').forEach(s => s.classList.toggle('on', s.id === tab));
+}
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => show(b.dataset.tab));
+document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => show(b.dataset.goto));
+
+const qrSvg = (el, text) => { const q = qrcode(0, text.length > 600 ? 'L' : 'M'); q.addData(text, 'Byte'); q.make(); el.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); };
+const download = (name, text) => { showText(name, text); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+// Shows the file's text too, for viewers where downloads are blocked (embedded frames).
+function showText(name, text) { $('rq').hidden = false; $('rq-name').textContent = name; $('rline').value = text; $('rqr').innerHTML = ''; }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const readBytes = f => f.arrayBuffer().then(b => new Uint8Array(b));
+
+// ---------- register ----------
+$('csv').value = `group;date;student;status
+БД 2-3;2026-12-20;Студент 01;присутствовал
+БД 2-3;2026-12-20;Студент 02;опоздал
+БД 2-3;2026-12-20;Студент 03;отсутствовал (уважительная)
+БД 2-3;2026-12-20;Студент 04;присутствовал
+БД 2-3;2026-12-20;Студент 05;присутствовал
+БД 2-3;2026-12-20;Студент 06;отсутствовал`;
+$('label').value = 'БД 2-3 2026-12-20 посещаемость';
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+  $('m-attendance').hidden = mode() !== 'attendance'; $('m-files').hidden = mode() !== 'files';
+  if (mode() === 'files' && $('label').value.includes('посещаемость')) $('label').value = 'Сертификаты, выпуск 2026';
+});
+$('files').onchange = async () => {
+  records = await Promise.all([...$('files').files].map(async f => ({ name: f.name, data: await readBytes(f) })));
+  $('filelist').innerHTML = records.map(r => `<li>${esc(r.name)} · ${r.data.length} байт</li>`).join('');
+};
+function addrInfo() {
+  const c = checkAddress($('addr').value);
+  $('addrinfo').textContent = c.valid ? `✔ ${c.kind}, ${c.network}${c.shielded ? ', экранированный' : ' — нужен экранированный адрес'}` : '✘ ' + c.reason;
+}
+$('addr').oninput = addrInfo; addrInfo();
+
+$('go').onclick = () => {
+  try {
+    if (mode() === 'attendance') {
+      const rows = Z.parseAttendanceCSV($('csv').value);
+      records = rows.map(r => ({ name: r.student + '.txt', data: Z.attendanceRecord(r) }));
+    }
+    if (!records.length) throw new Error('добавьте записи');
+    $('err').textContent = '';
+    batch = Z.createBatch(records, { label: $('label').value, address: $('addr').value.trim() });
+    $('b-count').textContent = batch.count; $('b-root').textContent = batch.root; $('b-memo').textContent = batch.memo;
+    $('uri').value = batch.uri; qrSvg($('qr'), batch.uri);
+    $('batch').hidden = false; renderReceipts();
+  } catch (e) { $('err').textContent = '✘ ' + e.message; return; }
+};
+$('copyuri').onclick = () => navigator.clipboard?.writeText($('uri').value).catch(() => {});
+$('copyline').onclick = () => navigator.clipboard?.writeText($('rline').value).catch(() => {});
+$('savebatch').onclick = () => { const { levels, ...b } = batch; download('zecrecord-batch.json', JSON.stringify(b, null, 2)); };
+
+// ---------- receipts ----------
+$('loadbatch').onchange = async () => {
+  const b = JSON.parse(await $('loadbatch').files[0].text());
+  b.levels = Z.buildTree(b.items.map(x => Z.fromHex(x.leaf))); batch = b;
+  records = b.items.map(x => ({ name: x.name, data: null })); renderReceipts();
+};
+$('txid').oninput = renderReceipts;
+function anchor() { const t = $('txid').value.trim().toLowerCase(); return { network: 'testnet', txid: /^[0-9a-f]{64}$/.test(t) ? t : null }; }
+function renderReceipts() {
+  const tb = document.querySelector('#rtable tbody');
+  if (!batch) { tb.innerHTML = '<tr><td colspan=3 class="small">Сначала создайте пакет на шаге 1.</td></tr>'; return; }
+  tb.innerHTML = batch.items.map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.name)}<br><span class="small">лист ${it.leaf.slice(0, 12)}…</span></td>
+    <td><button data-dl="${i}">Скачать .json</button>${records[i]?.data ? `<button data-rec="${i}">Файл записи</button>` : ''}<button data-qr="${i}">QR</button></td></tr>`).join('');
+  tb.querySelectorAll('[data-dl]').forEach(b => b.onclick = () => { const i = +b.dataset.dl; download(batch.items[i].name + '.receipt.json', JSON.stringify(Z.makeReceipt(batch, i, anchor()), null, 2)); });
+  tb.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { const r = records[+b.dataset.rec]; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.data])); a.download = r.name; a.click(); });
+  tb.querySelectorAll('[data-qr]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.qr, line = Z.receiptToLine(Z.makeReceipt(batch, i, anchor()));
+    $('rq').hidden = false; $('rq-name').textContent = batch.items[i].name; $('rline').value = line; qrSvg($('rqr'), line);
+  });
+}
+renderReceipts();
+
+// ---------- verify ----------
+$('vgo').onclick = async () => {
+  try {
+    let data;
+    if ($('vfile').files[0]) data = await readBytes($('vfile').files[0]);
+    else if ($('vtext').value) data = $('vtext').value;
+    else throw new Error('выберите файл или вставьте текст записи');
+    let receipt;
+    if ($('vrec').files[0]) receipt = JSON.parse(await $('vrec').files[0].text());
+    else if ($('vline').value.trim()) receipt = Z.receiptFromLine($('vline').value);
+    else throw new Error('добавьте квитанцию');
+    const v = Z.verify(data, receipt, $('vmemo').value.trim());
+    const memoCheck = v.checks.some(c => c.what.includes('memo'));
+    $('vres').innerHTML = `<div class="res ${v.ok ? 'ok' : 'bad'}">
+      <h3>${v.ok ? '✔ Подлинно: запись не менялась' : '✘ Проверка не пройдена'}</h3>
+      ${v.checks.map(c => `<div class="check"><b class="i">${c.ok ? '✔' : '✘'}</b>${esc(c.what)} <span class="small">— ${esc(c.detail)}</span></div>`).join('')}
+      <p class="small">Запись: ${esc(receipt.name || '')} · пакет «${esc(receipt.label || '')}» · ${receipt.count} записей · корень ${receipt.root.slice(0, 16)}…<br>
+      ${receipt.anchor?.txid ? `Транзакция Zcash (${esc(receipt.anchor.network)}): <code>${esc(receipt.anchor.txid)}</code>` : 'В квитанции нет txid.'}
+      ${memoCheck ? '' : '<br>Чтобы подтвердить якорь в блокчейне, вставьте memo этой транзакции (его видит владелец ключа просмотра).'}</p></div>`;
+  } catch (e) { $('vres').innerHTML = `<div class="res bad"><h3>✘ Ошибка</h3>${esc(e.message)}</div>`; }
+};
+
+})();
+</script>
+</body>
+</html>

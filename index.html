@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZecRecord — частная нотаризация записей на Zcash</title>
+<meta name="claude:search" content="ZecRecord is a web tool that notarizes records such as attendance sheets and certificates on the Zcash testnet. You build a batch of salted record fingerprints, get a ZIP-321 payment request with the Merkle root in an encrypted memo, issue per-record receipts with QR codes, and verify a file against its receipt. Dark interface with yellow accents; similar to a timestamping or proof-of-existence service.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="logo">ⓩ <b>ZecRecord</b></div>
+  <p class="tag">Докажите, что запись существовала и не менялась, не раскрывая её. Отпечаток пакета хранится в зашифрованном memo Zcash.</p>
+  <nav>
+    <button data-tab="register" class="on">1. Зарегистрировать</button>
+    <button data-tab="receipts">2. Квитанции</button>
+    <button data-tab="verify">3. Проверить</button>
+    <button data-tab="how">Как это работает</button>
+  </nav>
+</header>
+
+<main>
+<section id="register" class="tab on">
+  <h2>Зарегистрировать пакет записей</h2>
+  <div class="mode">
+    <label><input type="radio" name="mode" value="attendance" checked> Журнал посещаемости (CSV)</label>
+    <label><input type="radio" name="mode" value="files"> Файлы (сертификаты, работы, заявки)</label>
+  </div>
+  <div id="m-attendance">
+    <p class="hint">Колонки: <code>group;date;student;status</code>. Каждая строка станет отдельной записью со своей квитанцией.</p>
+    <textarea id="csv" rows="8"></textarea>
+  </div>
+  <div id="m-files" hidden>
+    <label class="drop">Выберите файлы<input type="file" id="files" multiple></label>
+    <ul id="filelist" class="small"></ul>
+  </div>
+  <div class="row">
+    <label>Метка пакета (видна только владельцу ключа просмотра)<input id="label" value=""></label>
+  </div>
+  <div class="row">
+    <label>Ваш экранированный testnet-адрес (Unified <code>utest1…</code> или Sapling <code>ztestsapling…</code>)
+      <input id="addr" value="ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez"></label>
+    <span id="addrinfo" class="small"></span>
+  </div>
+  <button id="go" class="primary">Создать пакет и запрос Zcash</button> <span id="err" style="color:var(--bad)"></span>
+  <div id="batch" hidden>
+    <h3>Пакет готов</h3>
+    <div class="kv"><span>Записей</span><b id="b-count"></b></div>
+    <div class="kv"><span>Merkle root</span><code id="b-root"></code></div>
+    <div class="kv"><span>Memo</span><code id="b-memo"></code></div>
+    <div class="anchor">
+      <div id="qr" class="qr"></div>
+      <div>
+        <p><b>Шаг Zcash:</b> отсканируйте QR testnet-кошельком (Zashi, Zingo, YWallet) и отправьте 0.0001 TAZ <b>на свой же адрес</b>. Корень окажется в зашифрованном memo вашей транзакции, а время блока станет меткой времени.</p>
+        <textarea id="uri" rows="4" readonly></textarea>
+        <button id="copyuri">Скопировать ссылку zcash:</button>
+        <button id="savebatch">Сохранить пакет (с солями, держите в секрете)</button>
+      </div>
+    </div>
+    <p><button class="primary" data-goto="receipts">Дальше: выдать квитанции →</button></p>
+  </div>
+</section>
+
+<section id="receipts" class="tab">
+  <h2>Выдать квитанции</h2>
+  <p class="hint">Когда транзакция ушла, вставьте её txid. Каждая квитанция содержит только свою запись и короткий путь Merkle: соседние записи по ней узнать нельзя.</p>
+  <div class="row"><label>txid транзакции-якоря (testnet)<input id="txid" placeholder="64 hex-символа из кошелька"></label></div>
+  <div class="row"><label class="drop small">…или загрузить сохранённый пакет<input type="file" id="loadbatch" accept=".json"></label></div>
+  <table id="rtable"><thead><tr><th>#</th><th>Запись</th><th>Квитанция</th></tr></thead><tbody></tbody></table>
+  <div id="rq" class="anchor" hidden>
+    <div id="rqr" class="qr"></div>
+    <div><p><b id="rq-name"></b></p><p class="small">QR-квитанцию можно напечатать на сертификате. Проверяющий вставляет её строку на вкладке «Проверить».</p><textarea id="rline" rows="6" readonly></textarea><button id="copyline">Скопировать</button></div>
+  </div>
+</section>
+
+<section id="verify" class="tab">
+  <h2>Проверить запись</h2>
+  <div class="grid">
+    <div>
+      <h4>1. Файл или текст записи</h4>
+      <label class="drop">Выбрать файл<input type="file" id="vfile"></label>
+      <p class="small">или вставьте текст записи:</p>
+      <textarea id="vtext" rows="3" placeholder="ZRV-ATT|group=…"></textarea>
+    </div>
+    <div>
+      <h4>2. Квитанция</h4>
+      <label class="drop">Файл .receipt.json<input type="file" id="vrec" accept=".json"></label>
+      <p class="small">или строка QR-квитанции:</p>
+      <textarea id="vline" rows="3" placeholder="ZRV1~…"></textarea>
+    </div>
+    <div>
+      <h4>3. Memo из Zcash (для аудитора)</h4>
+      <p class="small">Откройте транзакцию в кошельке с ключом просмотра (viewing key) учреждения и вставьте memo. Можно и ссылку zcash:.</p>
+      <textarea id="vmemo" rows="3" placeholder="ZRV1|root=…"></textarea>
+    </div>
+  </div>
+  <button id="vgo" class="primary">Проверить</button>
+  <div id="vres"></div>
+</section>
+
+<section id="how" class="tab">
+  <h2>Как это работает</h2>
+  <ol>
+    <li><b>Отпечаток.</b> Для каждой записи считается SHA-256, к нему добавляется случайная соль (16 байт), и получается лист: <code>SHA256("ZRV1/leaf" ‖ соль ‖ SHA256(файл))</code>. Соль не даёт угадать короткие записи вроде «присутствовал».</li>
+    <li><b>Пакет.</b> Листья собираются в дерево Merkle. Один корень (32 байта) представляет весь журнал за день или все сертификаты выпуска.</li>
+    <li><b>Zcash.</b> Корень кладётся в memo экранированной транзакции testnet по стандарту ZIP-321. Memo зашифровано: посторонние видят только, что транзакция была. Время блока доказывает, что пакет существовал к этому моменту.</li>
+    <li><b>Квитанция.</b> Студент получает файл записи, соль и путь Merkle (≈ log₂ n хэшей). Это и есть доказательство.</li>
+    <li><b>Проверка.</b> Любой пересчитывает хэш файла и путь до корня. Аудитор (министерство, работодатель) с ключом просмотра учреждения видит memo и сверяет корень. Ключ просмотра не даёт права тратить средства.</li>
+  </ol>
+  <p><b>Что не доказывается:</b> метка времени доказывает существование и неизменность записи к моменту блока, но не её правдивость, авторство или право собственности.</p>
+  <p class="small">Приложение работает целиком в браузере: файлы, соли и ключи никуда не отправляются. Сеть: только testnet.</p>
+</section>
+</main>
+<footer class="small">ZecRecord · MIT · Zcash Build Weekend Kazakhstan 2026 · testnet only</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

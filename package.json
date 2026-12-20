@@ -1,0 +1,9 @@
+{
+  "name": "zecrecord",
+  "version": "1.0.0",
+  "description": "Private notarization of records on Zcash: salted Merkle commitments anchored in an encrypted shielded memo, with per-record verification receipts.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "test": "node --test test/*.test.mjs", "start": "npx http-server -p 8080 ." },
+  "engines": { "node": ">=18" }
+}

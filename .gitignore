@@ -1,0 +1,6 @@
+node_modules/
+# Issuer secrets and generated outputs: never commit salts
+batch.json
+zecrecord-batch.json
+records/
+receipts/
