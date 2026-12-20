@@ -84,7 +84,7 @@ npm test     # node --test test/*.test.mjs
 ## What was built when, and use of AI
 - **Before the event:** only the idea (attendance journals at the author's college). No earlier code.
 - **During Build Weekend:** all code in this repository. `src/zcash.js` (ZIP-321 and address checks) is shared with the author's other Build Weekend project, ZecBonus.
-- **AI tools:** the code, tests and this README were written with major help from Claude (Anthropic), working from Raim's idea and requirements. Raim reviewed and ran the project and can explain how it works (see `docs/how-it-works-ru.md`).
+- **AI tools:** the code, tests, this README and the demo video were made almost entirely by Claude (Anthropic) at Raim's request during the weekend. `docs/how-it-works-ru.md` is a Russian explainer of how it works.
 - **Third-party code:** `vendor/qrcode.mjs`, qrcode-generator by Kazuhiko Arase, MIT license.
 
 ## License
